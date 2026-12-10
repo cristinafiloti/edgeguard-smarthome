@@ -26,3 +26,11 @@ Dispecerat simulat pe 127.0.0.1:5090 (criptat). Ctrl+C pentru oprire.
 [20:45:28] #1234 supraveghere (seq 0032, criptat) -> ACK
 [20:46:59] #1234 supraveghere (seq 0033, criptat) -> ACK
 [20:48:29] #1234 supraveghere (seq 0034, criptat) -> ACK
+[20:49:59] #1234 supraveghere (seq 0035, criptat) -> ACK
+[20:51:29] #1234 supraveghere (seq 0036, criptat) -> ACK
+[20:51:55] #1234 supraveghere (seq 0001, criptat) -> ACK
+[20:52:59] #1234 supraveghere (seq 0037, criptat) -> ACK
+[20:54:29] #1234 supraveghere (seq 0038, criptat) -> ACK
+[20:55:59] #1234 supraveghere (seq 0039, criptat) -> ACK
+[20:56:08] #1234 >>> dezarmare <<< cod 1401, partiția 01, zona 000 (seq 0040, criptat) -> ACK
+[20:57:38] #1234 supraveghere (seq 0041, criptat) -> ACK
