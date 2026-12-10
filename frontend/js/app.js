@@ -221,8 +221,11 @@ function updateSidebar(s) {
 
   const alarmBtn = $('#sb-alarm');
   const lvl = s?.alarm?.active ? s.alarm.level : 'ok';
-  alarmBtn.className = lvl === 'critical' ? 'on' : lvl === 'warning' ? 'warn' : 'ok';
-  alarmBtn.title = s?.security?.armed ? 'Securitate: armat' : 'Securitate';
+  // Scutul: roșu-portocaliu la alarmă, albastru plin cât casa e armată, verde când e liniște
+  const armed = !!s?.security?.armed || s?.security?.state === 'exit_delay';
+  alarmBtn.className = lvl === 'critical' ? 'on' : lvl === 'warning' ? 'warn' : armed ? 'armed' : 'ok';
+  alarmBtn.title = armed ? 'Securitate: armat' : 'Securitate: dezarmat';
+  if (MOBILE && $('#mt-alarm') && lvl === 'ok' && armed) $('#mt-alarm').className = 'mtop-btn armed';
 
   const conn = $('#sb-conn');
   const node = s?.system?.node?.status;
@@ -262,6 +265,12 @@ window.addEventListener('hashchange', route);
 
 // ------------------------------------------------ Banner alarmă & toasts
 let lastSessionKey = null;
+let secDeadline = null;
+function tickSecBanner() {
+  const el = $('#sec-banner-count');
+  if (el && secDeadline !== null) el.textContent = `${Math.max(0, Math.ceil((secDeadline - Date.now()) / 1000))} s`;
+}
+setInterval(tickSecBanner, 500);
 function handleState(s) {
   if (s?.home?.timezone) setTimezone(s.home.timezone);
   display.updateSun(s);
@@ -279,6 +288,10 @@ function handleState(s) {
 
   const slot = $('#banner-slot');
   const a = s?.alarm;
+  const sec = s?.security;
+  // Nu există sonerie: numărătoarea de ieșire / intrare se vede pe orice pagină.
+  const counting = sec && (sec.state === 'exit_delay' || sec.state === 'entry_delay') && sec.seconds_remaining != null;
+  secDeadline = counting ? Date.now() + sec.seconds_remaining * 1000 : null;
   // Doar alarmele critice (gaz, SOS) mai apar ca bandă sus; restul se văd doar la clopoțelul Alerte.
   if (a?.active && !a.acknowledged && a.level === 'critical') {
     const rules = (a.active_rules || []).map(ruleLabel).join(', ');
@@ -292,6 +305,14 @@ function handleState(s) {
       else if (can('user')) guard(api.post('/api/acknowledge'), 'Alarmă confirmată');
       else location.hash = '#/alerte';
     };
+  } else if (counting && currentId !== 'securitate') {
+    const entry = sec.state === 'entry_delay';
+    if (slot.dataset.kind !== sec.state) {
+      slot.innerHTML = `<button class="setup-banner sec-banner ${entry ? 'entry' : ''}" id="sec-banner">${icon(entry ? 'alert' : 'shield')}
+        <span>${entry ? 'Casă armată — introdu codul în' : 'Se armează — ieși din casă în'} <b id="sec-banner-count"></b></span></button>`;
+      $('#sec-banner').onclick = () => { location.hash = '#/securitate'; };
+    }
+    tickSecBanner();
   } else if (s?.home?.meds_alert?.due_now && currentId !== 'medicamente') {
     // Memento pe ecranul comun, fără numele medicamentelor.
     const ma = s.home.meds_alert;
@@ -306,6 +327,8 @@ function handleState(s) {
   } else {
     slot.innerHTML = '';
   }
+
+  slot.dataset.kind = counting && $('#sec-banner') ? sec.state : '';
 
   // Dacă sesiunea a expirat pe o pagină restricționată, revenim pe pagina principală.
   // (doar cu o stare reală; la deschiderea conexiunii starea e încă goală)

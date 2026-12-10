@@ -182,6 +182,51 @@ Telefonul deschide **același panou**, adaptat pentru ecran mic, plus un **mod a
 
 ---
 
+## Securitate casă: cum faci demonstrația
+
+Tot fluxul se vede în pagina **Securitate** (scutul din bara laterală). Nu există sonerie: numărătorile
+de ieșire și de intrare apar ca bandă pe orice pagină, iar scutul devine albastru cât casa e armată.
+
+**Pregătire (o singură dată)**
+
+1. Setează un cod de administrator (Setări → Acces & cartele) și înrolează cel puțin un card.
+2. În Securitate → **Setări**, scurtează timpii pentru demo (de exemplu ieșire 10 s, intrare 15 s,
+   răspuns 30 s) și, opțional, setează un cod sub constrângere.
+3. Pentru alerte în afara casei: `sudo bash infra/rpi4/remote_access.sh on`, asociază telefonul prin codul QR
+   de pe adresa HTTPS și apasă „Pornește notificările” în pagina Securitate de pe telefon.
+4. Pentru dispecerat, pornește simulatorul și pune aceeași cheie în `.env` (`EDGE_DC09_HOST=127.0.0.1`,
+   `EDGE_DC09_PORT=5090`, `EDGE_DC09_KEY=…`), apoi repornește `edge-core`:
+
+   ```bash
+   python3 tools/dc09_receiver.py --port 5090 --key 00112233445566778899AABBCCDDEEFF
+   ```
+
+**Scenariul**
+
+| Pas | Ce faci | Ce se vede |
+|---|---|---|
+| 1 | Apropii același card de două ori | „Se armează”, numărătoare de ieșire; la dispecerat apare `armare` |
+| 2 | Te miști în fața senzorului și a camerei | „Mișcare neconfirmată” → după a doua sursă, numărătoarea de intrare |
+| 3 | Nu introduci codul | „ALERTĂ”: notificare pe telefon, cameră live și clipul „Ce a declanșat alerta” |
+| 4a | Apeși „E ok” și introduci codul | Incident închis, casa rămâne armată |
+| 4b | Nu răspunzi (sau apeși „Trimite la pază”) | „Escaladat”; dispeceratul afișează `ALARMĂ EFRACȚIE`, panoul arată confirmarea lui |
+| 5 | Scoți cablul USB al nodului Mega cu casa armată | Escaladare cu motivul „sabotaj”; la dispecerat `SABOTAJ senzori` |
+| 6 | Dezarmezi cu codul sub constrângere | Panoul arată dezarmare normală; dispeceratul primește `CONSTRÂNGERE` |
+| 7 | Oprești simulatorul de dispecerat | După ~2 încercări: „Legătura cu dispeceratul: ÎNTRERUPTĂ” și eveniment în Alerte |
+| 8 | Alerte → „Verifică jurnalul” | „Jurnal intact: N evenimente verificate” |
+
+**Ce protejează fiecare strat**
+
+| Strat | Mecanism | Unde |
+|---|---|---|
+| Acces de la distanță | Tailscale (WireGuard) + HTTPS, telefon asociat prin QR | `infra/rpi4/remote_access.sh`, `edgeguard/remote.py` |
+| Notificări | Web Push criptat cap la cap (ECDH P-256, AES-128-GCM), VAPID ES256 | `edgeguard/push.py` |
+| Senzori → hub | HMAC-SHA256 pe fiecare mesaj + contor (anti-reluare) | `edgeguard/integrity.py` |
+| Jurnal | Lanț SHA-256 între evenimente | `edgeguard/store.py` |
+| Clipuri | AES-256-GCM pe disc | `vision.py`, `edgeguard/integrity.py` |
+| Hub → pază | SIA DC-09 cu AES-CBC, CRC-16, secvență și marcaj de timp | `edgeguard/dc09.py`, `edgeguard/monitoring.py` |
+| Coduri | PBKDF2, blocare după 5 greșeli, cod sub constrângere | `edgeguard/access.py`, `edgeguard/security.py` |
+
 ## Instalare pe Raspberry Pi 4
 
 Țintă testată: **Raspberry Pi 4** cu **Raspberry Pi OS 64-bit (Debian Bookworm, Python 3.11, Wayland)**.

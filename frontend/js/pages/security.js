@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { can, canCamera, isDevice } from '../access.js';
 import { icon } from '../icons.js';
 import { disablePush, enablePush, PUSH_HELP, pushState, sendTestPush } from '../push.js';
-import { $, confirmModal, esc, fmtTime, guard, openModal, toast } from '../ui.js';
+import { $, confirmModal, esc, fmtTime, guard, openModal, switchHtml, toast } from '../ui.js';
 
 const STATE_INFO = {
   disarmed: { title: 'Dezarmat', tone: 'ok', text: 'Casa nu este supravegheată.' },
@@ -35,8 +35,73 @@ const LINK_INFO = {
 const HAS_INCIDENT = ['suspect', 'entry_delay', 'owner_alert', 'escalated'];
 const COUNTDOWN_LABEL = { exit_delay: 'până la armare', suspect: 'pentru confirmare', entry_delay: 'pentru cod', owner_alert: 'până pleacă la pază' };
 
+// Setările care se pot schimba din panou: [cheie, titlu, explicație, pas, minim, maxim]
+const TIMINGS = [
+  ['exit_delay_sec', 'Timp de ieșire', 'Cât ai la dispoziție să ieși după ce armezi', 5, 0, 300],
+  ['entry_delay_sec', 'Timp de intrare', 'Cât are cine intră să introducă codul înainte de alertă', 5, 0, 120],
+  ['confirm_window_sec', 'Fereastră de confirmare', 'Cât se așteaptă a doua sursă (senzor + cameră)', 5, 5, 120],
+  ['response_timeout_sec', 'Timp de răspuns', 'După cât timp fără răspuns alerta pleacă la pază', 15, 15, 1800],
+  ['cooldown_sec', 'Pauză după „E ok”', 'Cât e ignorată mișcarea după ce închizi un incident', 15, 0, 1800],
+];
+const SWITCHES = [
+  ['require_dual_confirmation', 'Confirmare din două surse', 'Alerta pornește doar dacă mișcarea e văzută și de senzor, și de cameră'],
+  ['card_required_for_disarm', 'Card pentru dezarmare de pe panou', 'Pe panoul din casă, codul e acceptat doar după apropierea unui card'],
+];
+const fmtSec = (v) => (v >= 60 && v % 60 === 0 ? `${v / 60} min` : v >= 60 ? `${Math.floor(v / 60)} min ${v % 60} s` : `${v} s`);
+
+/** Fereastra de setări (doar administrator). `getSec` întoarce starea curentă de securitate. */
+function openSettings(getSec) {
+  openModal('<div id="sec-set"></div>', (m, close) => {
+    m.classList.add('wide');
+    const box = $('#sec-set', m);
+    let settings = { ...(getSec()?.settings || {}) };
+    let duressSet = !!getSec()?.duress_code_set;
+    const render = () => {
+      box.innerHTML = `
+        <h3>Setări securitate</h3>
+        ${TIMINGS.map(([k, t, d]) => `<div class="setting-row"><div class="label"><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>
+          <span class="stepper"><button data-step="${k}" data-dir="-1">−</button><span class="val">${fmtSec(settings[k] ?? 0)}</span><button data-step="${k}" data-dir="1">+</button></span></div>`).join('')}
+        ${SWITCHES.map(([k, t, d]) => `<div class="setting-row"><div class="label"><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>
+          <button data-switch="${k}">${switchHtml(!!settings[k], 'dark')}</button></div>`).join('')}
+        <div class="setting-row"><div class="label"><div class="t">Cod sub constrângere</div>
+          <div class="d">${duressSet ? 'Setat.' : 'Nesetat.'} Dacă ești forțat să dezarmezi, acest cod pare că funcționează normal, dar trimite în tăcere o alarmă la pază.</div></div>
+          <span class="row" style="gap:6px"><button class="btn sm" data-duress="set">${duressSet ? 'Schimbă' : 'Setează'}</button>${duressSet ? '<button class="btn sm ghost" data-duress="clear">Șterge</button>' : ''}</span></div>
+        <div class="foot"><button class="btn primary" data-a="close">Gata</button></div>`;
+    };
+    const save = async (changes) => {
+      try { settings = { ...(await api.put('/api/security/settings', changes)).settings }; } catch (e) { toast(e.message, 'error'); }
+      render();
+    };
+    render();
+    box.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-a="close"]')) { close(); return; }
+      const step = e.target.closest('[data-step]');
+      if (step) {
+        const [, , , inc, min, max] = TIMINGS.find(([k]) => k === step.dataset.step);
+        const next = Math.min(max, Math.max(min, (settings[step.dataset.step] ?? 0) + inc * Number(step.dataset.dir)));
+        if (next !== settings[step.dataset.step]) await save({ [step.dataset.step]: next });
+        return;
+      }
+      const sw = e.target.closest('[data-switch]')?.dataset.switch;
+      if (sw) { await save({ [sw]: !settings[sw] }); return; }
+      const duress = e.target.closest('[data-duress]')?.dataset.duress;
+      if (!duress) return;
+      close();
+      let code = null;
+      if (duress === 'set') {
+        code = await askCode('Cod sub constrângere', 'Alege 4-8 cifre, diferite de codul de administrator.', 'codul nou');
+        if (code === null) return;
+      }
+      try {
+        await api.put('/api/security/duress-code', { code });
+        toast(code ? 'Cod sub constrângere setat' : 'Cod sub constrângere șters', 'ok');
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  });
+}
+
 /** Tastatură pentru cod; întoarce codul sau null dacă s-a renunțat. */
-function askCode(title, hint) {
+function askCode(title, hint, placeholder = 'codul de administrator') {
   return new Promise((resolve) => {
     let code = '';
     let done = false;
@@ -49,7 +114,7 @@ function askCode(title, hint) {
         <div class="pin-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'OK'].map((k) => `<button data-pin="${k}" class="${k === 'OK' ? 'ok' : ''}">${k === 'C' ? icon('backspace') : k}</button>`).join('')}</div>
       </div>
       <div class="foot"><button class="btn ghost" data-a="close">Renunță</button></div>`, (m, close) => {
-      const dots = () => { $('#sec-dots', m).innerHTML = code ? '•'.repeat(code.length) : '<span class="tiny muted">codul de administrator</span>'; };
+      const dots = () => { $('#sec-dots', m).innerHTML = code ? '•'.repeat(code.length) : `<span class="tiny muted">${esc(placeholder)}</span>`; };
       dots();
       m.addEventListener('click', (e) => {
         if (e.target.closest('[data-a="close"]')) { finish(null, close); return; }
@@ -101,12 +166,14 @@ export default {
     root.innerHTML = `
       <div class="page-head">
         <div><h1>Securitate <em>casă</em></h1><div class="sub" id="sec-sub">Armare, alerte și notificări pe telefon</div></div>
+        <div class="grow"></div>
+        <div class="actions"><button class="btn ghost hidden" id="sec-settings">${icon('settings')}Setări</button></div>
       </div>
       <div class="page-scroll">
         <div class="sec-grid">
           <div class="card sec-state" id="sec-state"></div>
           <div class="card sec-cam hidden" id="sec-cam">
-            <div class="cam-box"><img id="sec-img" alt="Imagine live de la camera din casă" />
+            <div class="cam-box"><img id="sec-img" alt="" aria-label="Imagine live de la camera din casă" />
               <div class="live" id="sec-live"><i></i><span>Se conectează…</span></div></div>
           </div>
           <div class="card hidden" id="sec-clip"></div>
@@ -159,6 +226,8 @@ export default {
     });
     let renderedKey = '';
     let busy = false;
+
+    $('#sec-settings', root).onclick = () => openSettings(() => sec);
 
     const remaining = () => (deadline === null ? null : Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
 
@@ -291,6 +360,7 @@ export default {
         const key = JSON.stringify([next.state, next.incident, next.card_presented, next.camera_ok, next.armed_by, next.cooldown_remaining_sec > 0, s?.access?.level, next.monitoring?.link]);
         if (key !== renderedKey) { renderedKey = key; renderState(); } else tick();
 
+        $('#sec-settings', root).classList.toggle('hidden', !can('admin'));
         const nextClip = next.incident?.clip || null;
         if (nextClip?.name !== clip?.name) { clip = nextClip; clipPlaying = false; clipMode = ''; renderClip(); }
 

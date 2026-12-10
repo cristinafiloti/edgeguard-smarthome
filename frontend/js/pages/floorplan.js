@@ -283,7 +283,18 @@ export default {
       const hw = list.find((r) => r.hw);
       const v = data?.vacuum;
       const st = v ? vacuumStatus(v, roomName) : null;
-      $('#p-foot', root).innerHTML = `
+      // Starea de securitate: contur pe plan + etichetă în subsol
+      const sec = state?.security;
+      const alert = ['entry_delay', 'owner_alert', 'escalated'].includes(sec?.state);
+      const stage = $('#p-stage', root);
+      stage.classList.toggle('sec-armed', !!sec?.armed && !alert);
+      stage.classList.toggle('sec-alert', alert);
+      const secChip = alert
+        ? `<a href="#/securitate" class="chip-stat sec-chip alert">${icon('alert')}Alertă de securitate</a>`
+        : sec?.state === 'suspect' ? `<a href="#/securitate" class="chip-stat sec-chip warn">${icon('motion')}Mișcare neconfirmată</a>`
+        : sec?.state === 'exit_delay' ? `<a href="#/securitate" class="chip-stat sec-chip">${icon('shield')}Se armează</a>`
+        : sec?.armed ? `<a href="#/securitate" class="chip-stat sec-chip armed">${icon('shield')}Casă armată</a>` : '';
+      $('#p-foot', root).innerHTML = `${secChip}
         <span class="chip-stat ${lit ? 'warn' : ''}">${icon('bulb')}${lit} ${lit === 1 ? 'lumină aprinsă' : 'lumini aprinse'}</span>
         ${hw && isNum(hw.current_c) ? `<span class="chip-stat">${icon('thermo')}${esc(hw.name)} ${fmt1(hw.current_c)}°</span>` : ''}
         ${st ? `<span class="chip-stat ${v.status === 'docked' ? 'ok' : 'run'}">${icon('vacuum')}${esc(st.title)}</span>` : ''}
