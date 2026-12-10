@@ -73,7 +73,7 @@ const PHASE0_SECTIONS: NavSection[] = [
     breadcrumb: 'Mediu & Secrete',
     headline: 'Template Variabile de Mediu (.env.example)',
     description:
-      'Definește structura fișierului /opt/edge_guard/.env pentru cheile Telegram, autentificarea API și parametrii audio/rețea, fără secrete hardcodate.',
+      'Definește structura fișierului /opt/edge_guard/.env pentru autentificarea API și parametrii audio/rețea, fără secrete hardcodate.',
     icon: FileKey2,
   },
   {
@@ -179,7 +179,7 @@ const PHASE2_SECTIONS: NavSection[] = [
     breadcrumb: 'Backend Core (hub.py)',
     headline: 'EdgeGuard Core Hub (FastAPI + SQLite WAL + Rule Engine)',
     description:
-      'Server complet FastAPI cu SQLite WAL pe /mnt/ssd (fallback automat SD), persistență atomică runtime_state.json, middleware strict IP + X-API-Key, CareLedger RFID, Watchdog 25s/12s cu stare stale, Active Net Probe și worker Telegram alert_outbox cu backoff exponențial.',
+      'Server complet FastAPI cu SQLite WAL pe /mnt/ssd (fallback automat SD), persistență atomică runtime_state.json, middleware strict IP + X-API-Key, CareLedger RFID, Watchdog 25s/12s cu stare stale, Active Net Probe și worker alert_outbox cu backoff exponențial.',
     icon: Server,
   },
 ];

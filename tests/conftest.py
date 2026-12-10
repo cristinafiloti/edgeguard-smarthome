@@ -25,8 +25,6 @@ os.environ["EDGE_SSD_MOUNT"] = str(_SAFE_DIR / "unmounted_ssd")
 os.environ["EDGE_FALLBACK_DB"] = str(_SAFE_DIR / "events.db")
 os.environ["EDGE_STATE_PATH"] = str(_SAFE_DIR / "runtime_state.json")
 os.environ["EDGE_MOBILE_ENABLED"] = "false"  # nu prelua valoarea din /opt/edge_guard/.env
-os.environ["TELEGRAM_BOT_TOKEN"] = ""
-os.environ["TELEGRAM_CHAT_ID"] = ""
 TEST_API_KEY = "test-edgeguard-api-key-2026"
 
 
@@ -56,8 +54,6 @@ async def hub_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     monkeypatch.setenv("EDGE_STATE_PATH", str(tmp_path / "runtime_state.json"))
     monkeypatch.setenv("EDGE_PROFILES_PATH", str(REPO_ROOT / "profiles.json"))
     monkeypatch.setenv("EDGE_IP_FORWARD_PATH", str(ip_fwd_file))
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "")
 
     # Import curat al modulului hub.py după setarea tuturor variabilelor de mediu
     sys.modules.pop("hub", None)

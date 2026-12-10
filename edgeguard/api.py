@@ -7,7 +7,7 @@ import contextlib
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -20,6 +20,8 @@ from edgeguard.config import (
     DEVICE_COOKIE,
     AP_SUBNET_PREFIX,
     MOBILE_ENABLED,
+    REMOTE_PROXY_PORT,
+    REMOTE_URL,
     FIXED_PROFILE,
     FRONTEND_DIR,
     VISION_LATEST_FRAME_ENDPOINT,
@@ -46,6 +48,9 @@ from edgeguard.models import (
     PolicyUpdateIn,
     ProfileUpdateIn,
     RelayControlIn,
+    SecurityCodeIn,
+    SecuritySettingsIn,
+    DuressCodeIn,
     RfidCardAddIn,
     RfidCardDeleteIn,
     RoomUpdateIn,
@@ -59,7 +64,9 @@ from edgeguard.models import (
 from edgeguard.access import LEVEL_LABELS, PERSON_ROLES, AccessRouter, PanelAccess, has_level, required_level
 from edgeguard.devices import DEVICE_MODES, DeviceRegistry
 from edgeguard.home import HomeController, normalize_iso_utc
+from edgeguard.remote import RemoteProxyMiddleware
 from edgeguard.rules import EdgeGuardHub
+from edgeguard.security import SecurityError
 from edgeguard.store import SQLiteStore
 
 # =============================================================================
@@ -90,6 +97,7 @@ async def lifespan(_app: FastAPI):
         hub.active_profile = FIXED_PROFILE  # type: ignore[assignment]
         await hub.save_runtime_state()
     await home.load()
+    await hub.security.load()
     tasks = [
         asyncio.create_task(home.control_loop(stop_bg_event)),
         asyncio.create_task(home.weather_loop(stop_bg_event)),
@@ -284,6 +292,89 @@ async def post_acknowledge() -> dict[str, Any]:
     return await hub.acknowledge()
 
 
+def _security_actor() -> str:
+    return str((access.session or {}).get("label") or (access.device or {}).get("name") or "panou")
+
+
+@app.get("/api/security")
+async def get_security() -> dict[str, Any]:
+    return hub.security.snapshot()
+
+
+@app.post("/api/security/arm")
+async def post_security_arm() -> dict[str, Any]:
+    try:
+        return await hub.security.arm(by=_security_actor())
+    except SecurityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _code_response(result: str) -> Any:
+    """Răspunsul la un cod: identic pentru codul normal și cel sub constrângere."""
+    if result in ("ok", "duress"):
+        return hub.security.snapshot()
+    if result == "locked":
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Prea multe încercări. Așteaptă un minut.", "reason": "locked"},
+        )
+    if result == "card_required":
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Apropie întâi cardul de cititor.", "reason": "card_required"},
+        )
+    return JSONResponse(status_code=403, content={"detail": "Cod greșit.", "reason": "bad_code"})
+
+
+@app.post("/api/security/disarm")
+async def post_security_disarm(body: SecurityCodeIn | None = None) -> Any:
+    result = await hub.security.disarm_with_code(
+        body.code if body else None, by=_security_actor(), trusted_device=access.is_device
+    )
+    return _code_response(result)
+
+
+@app.post("/api/security/resolve")
+async def post_security_resolve(body: SecurityCodeIn | None = None) -> Any:
+    try:
+        result = await hub.security.resolve_with_code(body.code if body else None, by=_security_actor())
+    except SecurityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _code_response(result)
+
+
+@app.put("/api/security/duress-code")
+async def put_security_duress_code(body: DuressCodeIn) -> dict[str, Any]:
+    try:
+        await hub.security.set_duress_code(body.code)
+    except SecurityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await store.insert_event(
+        rule="security_settings",
+        severity="info",
+        message="Codul sub constrângere a fost " + ("setat." if body.code else "șters."),
+        acknowledged=True,
+    )
+    await hub.broadcast_state()
+    return {"ok": True, "duress_code_set": hub.security.duress_record is not None}
+
+
+@app.post("/api/security/escalate")
+async def post_security_escalate() -> dict[str, Any]:
+    try:
+        return await hub.security.escalate("owner_request", by=_security_actor())
+    except SecurityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.put("/api/security/settings")
+async def put_security_settings(body: SecuritySettingsIn) -> dict[str, Any]:
+    hub.security.update_settings(body.model_dump(exclude_none=True))
+    await hub.save_runtime_state()
+    await hub.broadcast_state()
+    return hub.security.snapshot()
+
+
 @app.post("/api/profile")
 async def post_profile(body: ProfileUpdateIn) -> dict[str, Any]:
     hub.active_profile = body.profile
@@ -335,22 +426,18 @@ async def post_demo_mode(body: DemoModeUpdateIn) -> dict[str, Any]:
 async def post_policy(body: PolicyUpdateIn) -> dict[str, Any]:
     if body.alert_media_policy is not None:
         hub.alert_media_policy = body.alert_media_policy
-    if body.telegram_enabled is not None:
-        hub.telegram_enabled = body.telegram_enabled
     await hub.save_runtime_state()
     await store.insert_event(
         rule="policy_changed",
         severity="info",
         message=(
-            f"Politică notificări actualizată: telegram={hub.telegram_enabled}, "
-            f"alert_media_policy={hub.alert_media_policy}."
+            f"Politică notificări actualizată: alert_media_policy={hub.alert_media_policy}."
         ),
         acknowledged=True,
     )
     await hub.broadcast_state()
     return {
         "ok": True,
-        "telegram_enabled": hub.telegram_enabled,
         "alert_media_policy": hub.alert_media_policy,
     }
 
@@ -968,8 +1055,12 @@ async def _match_barcode(code: str, person_id: int | None) -> dict[str, Any]:
 # =============================================================================
 
 @app.post("/api/devices/pair-code")
-async def post_device_pair_code() -> dict[str, Any]:
-    """Cod QR de asociere (5 minute, o singură folosire). Doar administratorul."""
+async def post_device_pair_code(via: Literal["auto", "local", "remote"] = "auto") -> dict[str, Any]:
+    """Cod QR de asociere (5 minute, o singură folosire). Doar administratorul.
+
+    Asocierea e legată de adresa pe care se face (cookie-ul ține de adresă). Cu accesul de la
+    distanță pornit, codul duce implicit la adresa HTTPS din VPN, ca telefonul să meargă și de
+    afară; `via=local` dă adresa din rețeaua de acasă, pentru un telefon fără VPN."""
     if not MOBILE_ENABLED:
         raise HTTPException(status_code=409, detail="Aplicația pentru telefon este oprită (EDGE_MOBILE_ENABLED).")
     import segno
@@ -977,11 +1068,17 @@ async def post_device_pair_code() -> dict[str, Any]:
     from edgeguard.devices import primary_ip
 
     code, ttl = devices.new_pair_code()
-    base = f"http://{primary_ip()}:{os.environ.get('EDGE_PORT', '8000') or '8000'}"
+    remote_ready = bool(REMOTE_URL and REMOTE_PROXY_PORT)
+    if via == "remote" and not remote_ready:
+        raise HTTPException(status_code=409, detail="Accesul de la distanță nu este configurat.")
+    use_remote = remote_ready and via != "local"
+    base = REMOTE_URL if use_remote else f"http://{primary_ip()}:{os.environ.get('EDGE_PORT', '8000') or '8000'}"
     url = f"{base}/app/m/pair.html#{code}"
     return {
         "url": url,
         "base_url": base,
+        "via": "remote" if use_remote else "local",
+        "remote_available": remote_ready,
         "expires_in": ttl,
         "qr_svg": segno.make(url, error="m").svg_inline(scale=5, dark="#111", light="#fff", border=2),
     }
@@ -1001,7 +1098,14 @@ async def post_pair(body: DevicePairIn, request: Request) -> Any:
     await hub.broadcast_state()
     response = JSONResponse({"ok": True, "device": device})
     response.set_cookie(
-        DEVICE_COOKIE, token, max_age=365 * 24 * 3600, httponly=True, secure=False, samesite="strict", path="/"
+        DEVICE_COOKIE,
+        token,
+        max_age=365 * 24 * 3600,
+        httponly=True,
+        # Prin VPN conexiunea e HTTPS: cookie-ul nu mai pleacă niciodată pe o legătură necriptată
+        secure=request.url.scheme == "https",
+        samesite="strict",
+        path="/",
     )
     return response
 
@@ -1062,3 +1166,7 @@ async def post_sos() -> dict[str, Any]:
     )
     await hub.broadcast_state()
     return {"ok": True}
+
+
+# Ultimul adăugat = cel mai din exterior: rulează înaintea verificărilor de adresă de mai sus.
+app.add_middleware(RemoteProxyMiddleware, proxy_port=REMOTE_PROXY_PORT)

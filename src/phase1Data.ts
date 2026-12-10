@@ -55,7 +55,6 @@ export interface ProfilesDocument {
   };
   rfid_roles: Record<string, { role: 'parent' | 'caregiver' | 'senior'; label: string }>;
   notifications: {
-    telegram_enabled: boolean;
     alert_media_policy: 'metadata_only' | 'snapshot_on_critical';
     allowed_media_policies: string[];
     outbox_max_retries: number;

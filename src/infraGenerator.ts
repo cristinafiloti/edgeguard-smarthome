@@ -231,10 +231,6 @@ export function generateEnvExample(cfg: Phase0Config): string {
 # Copiază în ${dir}/.env și setează permisiuni restrictive:
 #   sudo chown ${cfg.linuxUser}:${cfg.linuxUser} ${dir}/.env && sudo chmod 600 ${dir}/.env
 
-# Credențiale notificări Telegram
-TELEGRAM_BOT_TOKEN=replace_with_telegram_bot_token
-TELEGRAM_CHAT_ID=replace_with_telegram_chat_id
-
 # Cheie API locală EdgeGuard (generează cu: openssl rand -hex 32)
 EDGE_API_KEY=replace_with_edge_api_key
 
@@ -626,7 +622,7 @@ export function generateAllArtifacts(cfg: Phase0Config): GeneratedArtifact[] {
       permissions: '0600',
       owner: `${cfg.linuxUser}:${cfg.linuxUser}`,
       language: 'env',
-      summary: 'Template securizat pentru secretele Telegram, cheia API EdgeGuard și parametrii audio/port.',
+      summary: 'Template securizat pentru cheia API EdgeGuard și parametrii audio/port.',
       content: generateEnvExample(cfg),
     },
     {

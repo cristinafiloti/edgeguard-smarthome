@@ -61,13 +61,43 @@ class PolicyUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     alert_media_policy: Literal["metadata_only", "snapshot_on_critical"] | None = None
-    telegram_enabled: bool | None = None
 
 
 class CalibrateMqIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     force: bool = False
+
+
+class SecuritySettingsIn(BaseModel):
+    """Setările modulului de securitate; limitele sunt aceleași ca în `edgeguard.security.SETTING_LIMITS`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    exit_delay_sec: int | None = Field(default=None, ge=0, le=300)
+    entry_delay_sec: int | None = Field(default=None, ge=0, le=120)
+    arm_double_tap_sec: int | None = Field(default=None, ge=3, le=30)
+    card_window_sec: int | None = Field(default=None, ge=10, le=300)
+    confirm_window_sec: int | None = Field(default=None, ge=3, le=120)
+    response_timeout_sec: int | None = Field(default=None, ge=15, le=1800)
+    cooldown_sec: int | None = Field(default=None, ge=0, le=1800)
+    vision_stale_sec: int | None = Field(default=None, ge=10, le=600)
+    require_dual_confirmation: bool | None = None
+    card_required_for_disarm: bool | None = None
+
+
+class SecurityCodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str | None = Field(default=None, pattern=r"^\d{4,8}$")
+
+
+class DuressCodeIn(BaseModel):
+    """`code: null` șterge codul sub constrângere."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str | None = Field(..., pattern=r"^\d{4,8}$")
 
 
 class RelayControlIn(BaseModel):

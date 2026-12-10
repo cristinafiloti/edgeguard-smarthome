@@ -37,6 +37,11 @@ async def _run_single_loop_iteration(
     await loop_coro_factory(stop_event)
 
 
+async def _fake_sender(_client: httpx.AsyncClient, _row: dict[str, Any]) -> tuple[str, str | None]:
+    """Canal de livrare fictiv: fără el, regulile nu mai pun alerte în alert_outbox."""
+    return "sent", None
+
+
 async def test_watchdog_transitions_online_to_stale_to_offline_and_recovers(
     hub_module: Any,
     fake_clock: FakeMonotonicClock,
@@ -117,17 +122,14 @@ async def test_outbox_exponential_backoff_and_max_retries_failure(
     fake_wall = {"now": 1_700_000_000.0}
     monkeypatch.setattr(workers.time, "time", lambda: fake_wall["now"])
     monkeypatch.setattr(hub_module.store, "_sync_fetch_pending_outbox_orig", None, raising=False)
-    monkeypatch.setattr(workers, "TELEGRAM_BOT_TOKEN", "dummy-token")
-    monkeypatch.setattr(workers, "TELEGRAM_CHAT_ID", "123456")
 
     h.uplink_online = True
-    h.telegram_enabled = True
     row_id = await hub_module.store.enqueue_outbox("Test alert backoff", None)
 
     async def _always_503(_client: httpx.AsyncClient, _row: dict[str, Any]) -> tuple[str, str]:
-        return "pending", "Telegram HTTP 503"
+        return "pending", "HTTP 503"
 
-    monkeypatch.setattr(h, "_send_telegram_row", _always_503)
+    monkeypatch.setattr(h, "outbox_sender", _always_503)
 
     # Rulează 1 iterație a worker-ului outbox
     stop_event = asyncio.Event()
@@ -144,7 +146,7 @@ async def test_outbox_exponential_backoff_and_max_retries_failure(
     stats1 = await hub_module.store.get_outbox_stats()
     assert stats1["pending_count"] == 1
     assert stats1["failed_count"] == 0
-    assert stats1["last_error"] == "Telegram HTTP 503"
+    assert stats1["last_error"] == "HTTP 503"
 
     next_attempt = await hub_module.store.get_next_outbox_attempt()
     assert next_attempt is not None
@@ -181,35 +183,6 @@ async def test_outbox_exponential_backoff_and_max_retries_failure(
             assert stats["failed_count"] == 1
 
 
-async def test_send_telegram_row_status_mapping(
-    hub_module: Any,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """send_telegram_row: 200 -> sent, 400 -> failed, 429/502 -> pending."""
-    workers = _active_workers()
-    monkeypatch.setattr(workers, "TELEGRAM_BOT_TOKEN", "bot-token")
-    monkeypatch.setattr(workers, "TELEGRAM_CHAT_ID", "9999")
-
-    cases = [
-        (200, "sent"),
-        (400, "failed"),
-        (429, "pending"),
-        (502, "pending"),
-    ]
-    for status_code, expected_state in cases:
-        transport = httpx.MockTransport(lambda _req, code=status_code: httpx.Response(code, json={"ok": code == 200}))
-        async with httpx.AsyncClient(transport=transport) as client:
-            state, err = await workers.send_telegram_row(
-                client,
-                {"id": 1, "message": "EdgeGuard test", "snapshot_path": None},
-            )
-        assert state == expected_state
-        if expected_state == "sent":
-            assert err is None
-        else:
-            assert err == f"Telegram HTTP {status_code}"
-
-
 async def test_runtime_state_atomic_persistence_and_reload(
     hub_module: Any,
     fake_clock: FakeMonotonicClock,
@@ -222,7 +195,6 @@ async def test_runtime_state_atomic_persistence_and_reload(
     h = hub_module.hub
     h.active_profile = "child"
     h.demo_mode = True
-    h.telegram_enabled = False
     h.alert_media_policy = "snapshot_on_critical"
     await h.save_runtime_state()
 
@@ -243,7 +215,7 @@ async def test_runtime_state_atomic_persistence_and_reload(
     persisted = json.loads(state_file.read_text(encoding="utf-8"))
     assert persisted["active_profile"] == "child"
     assert persisted["demo_mode"] is True
-    assert persisted["telegram_enabled"] is False
+    assert "telegram_enabled" not in persisted
     assert persisted["alert_media_policy"] == "snapshot_on_critical"
     assert persisted["gas_threshold_override"]["child"] == 360
 
@@ -251,7 +223,6 @@ async def test_runtime_state_atomic_persistence_and_reload(
     reloaded = hub_module.EdgeGuardHub(hub_module.store)
     assert reloaded.active_profile == "child"
     assert reloaded.demo_mode is True
-    assert reloaded.telegram_enabled is False
     assert reloaded.alert_media_policy == "snapshot_on_critical"
     assert reloaded.current_gas_threshold() == 360
     assert reloaded.current_watchdog_timeout() == 12.0
@@ -302,7 +273,7 @@ async def test_outbox_priority_ordering_and_severity_mapping(
         await hub_module.store.update_outbox_row(r["id"], "sent", 0, None)
 
     h = hub_module.hub
-    h.telegram_enabled = True
+    h.outbox_sender = _fake_sender
     await h._dispatch_alert_side_effects(
         rule="test_info", severity="info", message="Alertă info", request_snapshot=False
     )
@@ -410,10 +381,7 @@ async def test_outbox_storm_shedding_volume_429_and_slow_call(
     """Storm-shedding elimină snapshot_path pentru warning/info, păstrează snapshot_path pentru critical (volum >=5, HTTP 429, latență >2.5s)."""
     workers = _active_workers()
     h = hub_module.hub
-    monkeypatch.setattr(workers, "TELEGRAM_BOT_TOKEN", "dummy-token")
-    monkeypatch.setattr(workers, "TELEGRAM_CHAT_ID", "123456")
     h.uplink_online = True
-    h.telegram_enabled = True
 
     # --- A. Trigger prin volum >= 5 rânduri pending ---
     await hub_module.store.enqueue_outbox("Info 1", "/tmp/info1.jpg", priority=1)
@@ -428,7 +396,7 @@ async def test_outbox_storm_shedding_volume_429_and_slow_call(
         calls_vol.append(dict(row))
         return "sent", None
 
-    monkeypatch.setattr(h, "_send_telegram_row", _spy_ok)
+    monkeypatch.setattr(h, "outbox_sender", _spy_ok)
     await _run_outbox_one_pass(h, workers, monkeypatch)
 
     assert len(calls_vol) == 5
@@ -442,7 +410,7 @@ async def test_outbox_storm_shedding_volume_429_and_slow_call(
         assert row["snapshot_path"] is None
     assert h._outbox_storm_until_mono == fake_clock.now + 60.0
 
-    # --- B. Trigger prin Telegram HTTP 429 ---
+    # --- B. Trigger prin HTTP 429 ---
     fake_clock.advance(65.0)  # expiră fereastra anterioară de storm
     crit_429_id = await hub_module.store.enqueue_outbox("Crit 429", "/tmp/crit429.jpg", priority=3)
     await hub_module.store.enqueue_outbox("Warn after 429", "/tmp/warn429.jpg", priority=2)
@@ -453,10 +421,10 @@ async def test_outbox_storm_shedding_volume_429_and_slow_call(
     async def _spy_429(_client: httpx.AsyncClient, row: dict[str, Any]) -> tuple[str, str | None]:
         calls_429.append(dict(row))
         if row["id"] == crit_429_id:
-            return "pending", "Telegram HTTP 429"
+            return "pending", "HTTP 429"
         return "sent", None
 
-    monkeypatch.setattr(h, "_send_telegram_row", _spy_429)
+    monkeypatch.setattr(h, "outbox_sender", _spy_429)
     await _run_outbox_one_pass(h, workers, monkeypatch)
 
     assert len(calls_429) == 3
@@ -476,7 +444,7 @@ async def test_outbox_storm_shedding_volume_429_and_slow_call(
         calls_during_storm.append(dict(row))
         return "sent", None
 
-    monkeypatch.setattr(h, "_send_telegram_row", _spy_storm_crit)
+    monkeypatch.setattr(h, "outbox_sender", _spy_storm_crit)
     await _run_outbox_one_pass(h, workers, monkeypatch)
     assert len(calls_during_storm) == 1
     assert calls_during_storm[0]["message"] == "Crit during storm"
@@ -498,7 +466,7 @@ async def test_outbox_storm_shedding_volume_429_and_slow_call(
             fake_clock.advance(3.0)  # > 2.5s -> activează storm-shedding
         return "sent", None
 
-    monkeypatch.setattr(h, "_send_telegram_row", _spy_slow)
+    monkeypatch.setattr(h, "outbox_sender", _spy_slow)
     await _run_outbox_one_pass(h, workers, monkeypatch)
 
     assert len(calls_slow) == 2
@@ -517,6 +485,7 @@ async def test_rpi_power_thermal_diagnostic_warning_and_outbox(
     """#30: check_rpi_power_thermal cu 0x50005 emite eveniment rpi_power_thermal + outbox, fără alarm_active=True."""
     workers = _active_workers()
     h = hub_module.hub
+    h.outbox_sender = _fake_sender
 
     monkeypatch.setattr(workers, "read_rpi_thermal_status", lambda: (64.2, 0x50005))
 
@@ -608,3 +577,16 @@ async def test_kiosk_ws_escalation_enqueues_priority_3_when_no_ws_clients(
     assert await workers.check_kiosk_ws_escalation(h, fake_clock.now) is False
 
 
+
+
+async def test_alerts_stay_local_without_delivery_channel(hub_module: Any) -> None:
+    """Fără canal de livrare configurat, alertele rămân doar locale: nimic nu se adună în alert_outbox."""
+    h = hub_module.hub
+    assert h.outbox_sender is None
+    await h._dispatch_alert_side_effects(
+        rule="gas_leak", severity="critical", message="Test fără canal", request_snapshot=False
+    )
+    stats = await hub_module.store.get_outbox_stats()
+    assert stats["pending_count"] == 0
+    snapshot = await h.build_ws_snapshot()
+    assert "telegram_enabled" not in json.dumps(snapshot)

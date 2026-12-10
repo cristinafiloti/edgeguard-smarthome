@@ -1,8 +1,8 @@
 # EdgeGuard (Raspberry Pi 4 + Arduino Mega 2560)
 
-**EdgeGuard** este o platformă Edge rezilientă offline pentru monitorizarea siguranței rezidențiale și asistență (profiluri `senior`, `child` și `caregiver`). Sistemul combină un nod hardware cu senzori (**Arduino Mega 2560 + OSOYOO MEGA-IoT Shield**: gaz MQ-2, temperatură DHT11, mișcare PIR, cititor RFID RC522, releu 1 canal) și o cameră **Raspberry Pi Camera v2 (CSI)** cu un hub local **FastAPI + SQLite WAL** pe **Raspberry Pi 4**, un **Kiosk touch 7" (800×480)** fără dependențe externe și un worker asincron **Telegram** cu coadă `alert_outbox`.
+**EdgeGuard** este o platformă Edge rezilientă offline pentru monitorizarea siguranței rezidențiale și asistență (profiluri `senior`, `child` și `caregiver`). Sistemul combină un nod hardware cu senzori (**Arduino Mega 2560 + OSOYOO MEGA-IoT Shield**: gaz MQ-2, temperatură DHT11, mișcare PIR, cititor RFID RC522, releu 1 canal) și o cameră **Raspberry Pi Camera v2 (CSI)** cu un hub local **FastAPI + SQLite WAL** pe **Raspberry Pi 4**, un **Kiosk touch 7" (800×480)** fără dependențe externe și o coadă de alerte `alert_outbox` cu worker asincron (canalul de livrare la distanță se configurează separat).
 
-Toată logica critică (alarme, comandă releu, jurnalizare SQLite, CareLedger RFID și UI kiosk) funcționează **100% local și offline**, într-o rețea Wi-Fi AP izolată de internet (`wlan0`), iar notificările Telegram sunt livrate automat prin `eth0`/`usb0` imediat ce uplink-ul devine disponibil.
+Toată logica critică (alarme, comandă releu, jurnalizare SQLite, CareLedger RFID și UI kiosk) funcționează **100% local și offline**, într-o rețea Wi-Fi AP izolată de internet (`wlan0`). Alertele se afișează pe panou și în aplicația de pe telefon; momentan nu există un canal de notificare la distanță.
 
 ---
 
@@ -31,7 +31,6 @@ flowchart LR
         OUTBOX["Worker alert_outbox\n(backoff exponențial + Active Net Probe)"]
     end
 
-    TG["Telegram Bot API\n(prin uplink eth0 / usb0)"]
 
     SENSORS --> ESP
     ESP -- "POST /api/telemetry\n+ X-API-Key" --> WLAN
@@ -49,7 +48,6 @@ flowchart LR
     HUB <--> STATE
     HUB -- "GET / + WS /ws\n(exclusiv 127.0.0.1)" --> KIOSK
     HUB --> OUTBOX
-    OUTBOX -- "sendMessage / sendPhoto\n(metadata_only / snapshot_on_critical)" --> TG
 ```
 
 ---
@@ -58,7 +56,7 @@ flowchart LR
 
 | Componentă / Fișier | Rol |
 | --- | --- |
-| [`hub.py`](hub.py) & [`edgeguard/`](edgeguard/api.py) | Backend FastAPI (`:8000`) modularizat în pachetul `edgeguard/` ([`config.py`](edgeguard/config.py), [`models.py`](edgeguard/models.py), [`store.py`](edgeguard/store.py), [`rules.py`](edgeguard/rules.py), [`workers.py`](edgeguard/workers.py), [`api.py`](edgeguard/api.py)) cu `hub.py` ca shim compatibil pentru `uvicorn hub:app`: middleware strict IP + `X-API-Key`, motor de reguli, CareLedger RFID, Watchdog cu stare `stale`, SQLite WAL cu fallback SD, persistență `runtime_state.json`, Active Net Probe și worker Telegram `alert_outbox` cu backoff exponențial. |
+| [`hub.py`](hub.py) & [`edgeguard/`](edgeguard/api.py) | Backend FastAPI (`:8000`) modularizat în pachetul `edgeguard/` ([`config.py`](edgeguard/config.py), [`models.py`](edgeguard/models.py), [`store.py`](edgeguard/store.py), [`rules.py`](edgeguard/rules.py), [`workers.py`](edgeguard/workers.py), [`api.py`](edgeguard/api.py)) cu `hub.py` ca shim compatibil pentru `uvicorn hub:app`: middleware strict IP + `X-API-Key`, motor de reguli, CareLedger RFID, Watchdog cu stare `stale`, SQLite WAL cu fallback SD, persistență `runtime_state.json`, Active Net Probe și worker `alert_outbox` cu backoff exponențial (canal de livrare conectabil prin `hub.outbox_sender`). |
 | [`vision.py`](vision.py) | Proces separat (`edge-vision.service`): captură CSI 640×360 @ 3–5 FPS prin `picamera2`, detecție mișcare ROI în RAM (frame differencing + debounce), raportare non-blocantă către `POST /api/vision` și micro-server loopback `127.0.0.1:8001/snapshot` (rotație strictă 200 JPG). |
 | [`frontend/`](frontend/index.html) & [`edgeguard/home.py`](edgeguard/home.py) | Panoul Smart Home multi-pagină (`/app/`): termostat, confort, vreme Open-Meteo, alerte, notițe/sarcini cu mementouri, istoric senzori. |
 | [`edgeguard/access.py`](edgeguard/access.py) & [`edgeguard/meds.py`](edgeguard/meds.py) | Niveluri de acces ale panoului (dashboard / utilizator / admin) deblocate cu RFID, cod de admin sau **PIN personal** pentru persoanele fără cartelă; **medicamentele persoanei vârstnice** (program, mementouri, doze ratate, istoric de aderență). |
@@ -93,7 +91,9 @@ Middleware-ul HTTP din [`hub.py`](hub.py) inspectează direct IP-ul conexiunii T
 | `POST /api/acknowledge` | `127.0.0.1`, `::1` | Doar loopback | `HTTP 403` | Oprește alarma activă și releul; în Demo Mode resetează cooldown-urile regulilor. |
 | `POST /api/profile` | `127.0.0.1`, `::1` | Doar loopback | `HTTP 403` | Schimbă profilul activ (`senior` / `child` / `caregiver`) și salvează atomic în `runtime_state.json`. |
 | `POST /api/demo_mode` | `127.0.0.1`, `::1` | Doar loopback | `HTTP 403` | Activează/dezactivează Demo Mode (inactivitate 15s, watchdog 12s) și salvează în `runtime_state.json`. |
-| `POST /api/policy` | `127.0.0.1`, `::1` | Doar loopback | `HTTP 403` | Actualizează `telegram_enabled` și `alert_media_policy` (`metadata_only` / `snapshot_on_critical`). |
+| Acces de la distanță (Tailscale) | dispozitivele din tailnet, prin `tailscale serve` | — | `HTTP 401` fără telefon asociat | [`infra/rpi4/remote_access.sh`](infra/rpi4/remote_access.sh) publică hub-ul prin HTTPS doar în tailnet. Cererile intră pe un port local dedicat (`EDGE_REMOTE_PROXY_PORT`) și sunt tratate mereu ca venind din afară ([`edgeguard/remote.py`](edgeguard/remote.py)): cer telefon asociat prin QR, la fel ca în rețeaua de acasă. |
+| `GET /api/security`, `POST /api/security/{arm,disarm,resolve,escalate}`, `PUT /api/security/settings` | `127.0.0.1`, `::1` (+ telefoane asociate) | Doar loopback | `HTTP 403` | Modul „Securitate casă” ([`edgeguard/security.py`](edgeguard/security.py)): armare (buton sau dublă apropiere a cardului RFID) cu timp de ieșire, confirmare a mișcării din două surse (PIR + cameră), timp de intrare, dezarmare cu card + cod, „e ok” cu cod și sistemul rămas armat, cod sub constrângere (`PUT /api/security/duress-code`), escaladare automată la lipsa răspunsului sau la sabotaj. Starea se păstrează la restart. |
+| `POST /api/policy` | `127.0.0.1`, `::1` | Doar loopback | `HTTP 403` | Actualizează `alert_media_policy` (`metadata_only` / `snapshot_on_critical`). |
 | `POST /api/calibrate_mq` | `127.0.0.1`, `::1` | Doar loopback | `HTTP 403` | Calibrează pragul MQ-2 la `min(1023, gas_raw + 150)` per profil și persistă în `runtime_state.json`. |
 | `POST /api/telemetry` | `192.168.4.0/24`, `127.0.0.1`, `::1` | Header `X-API-Key` | `HTTP 403` (IP) / `HTTP 401` (cheie) | Primește telemetria Arduino Mega / `serial_bridge.py` / `sim_node.py`; întoarce `{"ok": true, "alarm": bool, "relay": bool}`. |
 | `POST /api/vision` | `127.0.0.1`, `::1` | Header `X-API-Key` | `HTTP 403` (IP) / `HTTP 401` (cheie) | Primește starea ROI de la `vision.py` și evaluează regula `vision_roi_alert`. |
@@ -128,7 +128,7 @@ Interfața principală a kiosk-ului este un panou de comandă pentru ambianța c
 3. După fiecare telemetrie, hub-ul trimite pe `WS /ws` un snapshot complet; acum acesta include și blocul `home` (termostat, confort, vreme compactă, rezumat notițe).
 4. [`edgeguard/home.py`](edgeguard/home.py) rulează două bucle: **control** (la 10s: cerere termostat cu histerezis și program eco, alerte de confort cu perioadă de grație de 2 min și cooldown de 30 min, mementouri scadente, eșantion de istoric la 1 min, păstrat 14 zile) și **vreme** (Open-Meteo la 30 min, doar când uplink-ul e online; ultima prognoză e păstrată în SQLite pentru afișare offline).
 
-**Pagini:** Acasă (layout-ul din design: cameră live, istoric senzori, vreme, răsărit/apus, sarcina următoare, cadran termostat, dispozitive), Climat (moduri, ținte confort/eco, histerezis, interval eco, limite de confort, grafic 24h), Vreme (orar 24h, 7 zile, căutare localitate), Alerte (stare alarmă, filtre, confirmare), Notițe (sarcini cu termen și prioritate, notițe libere), Setări (profil, Telegram, mod demo, calibrare MQ-2, fus orar, stare sistem). Câmpurile de text au tastatură pe ecran cu diacritice.
+**Pagini:** Acasă (layout-ul din design: cameră live, istoric senzori, vreme, răsărit/apus, sarcina următoare, cadran termostat, dispozitive), Climat (moduri, ținte confort/eco, histerezis, interval eco, limite de confort, grafic 24h), Vreme (orar 24h, 7 zile, căutare localitate), Alerte (stare alarmă, filtre, confirmare), Notițe (sarcini cu termen și prioritate, notițe libere), Setări (profil, mod demo, calibrare MQ-2, fus orar, stare sistem). Câmpurile de text au tastatură pe ecran cu diacritice.
 
 ### Acces: cartele RFID, cod de admin și PIN personal
 
@@ -193,7 +193,6 @@ sudo nano /opt/edge_guard/.env
 Completează obligatoriu în `/opt/edge_guard/.env`:
 - `AP_PASS` — parolă WPA2-PSK privată (8–63 caractere; valorile implicite/placeholder sunt respinse înainte de orice modificare de rețea);
 - `EDGE_API_KEY` — cheie generată cu `openssl rand -hex 32` (identică cu `EDGE_API_KEY` din [`node_mega/node_mega.ino`](node_mega/node_mega.ino));
-- `TELEGRAM_BOT_TOKEN` și `TELEGRAM_CHAT_ID` — necesare pentru livrarea alertelor din `alert_outbox`.
 
 ### 2. Provisionare completă (infrastructură + runtime Python + aplicație + Kiosk)
 

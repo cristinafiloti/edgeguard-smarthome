@@ -119,7 +119,7 @@ export function Phase1Workspace({ section }: Phase1WorkspaceProps) {
       owner: 'pi:pi',
       language: 'env' as const,
       summary:
-        'Include senzori compleți, stare releu, alarme, ultimele 15 evenimente, coada outbox Telegram și telemetria de rețea/stocare/nod.',
+        'Include senzori compleți, stare releu, alarme, ultimele 15 evenimente, coada alert_outbox și telemetria de rețea/stocare/nod.',
       content: JSON.stringify(API_CONTRACT_OBJ.websocket, null, 2),
     };
   }, [contractTab]);
@@ -316,8 +316,6 @@ export function Phase1Workspace({ section }: Phase1WorkspaceProps) {
               <span>Watchdog efectiv: {effectiveWatchdog}s</span>
               <span aria-hidden="true">·</span>
               <span>Inactivitate efectivă: {effectiveInactivity}s</span>
-              <span aria-hidden="true">·</span>
-              <span>Telegram: {PROFILES_DOC.notifications.telegram_enabled ? 'activ' : 'oprit'}</span>
               <span aria-hidden="true">·</span>
               <span>Media policy: {PROFILES_DOC.notifications.alert_media_policy}</span>
             </div>

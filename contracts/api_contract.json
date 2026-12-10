@@ -260,7 +260,6 @@
             "failed_count",
             "last_sent_at",
             "last_error",
-            "telegram_enabled",
             "alert_media_policy"
           ],
           "properties": {
@@ -268,7 +267,6 @@
             "failed_count": { "type": "integer", "minimum": 0 },
             "last_sent_at": { "type": ["string", "null"], "format": "date-time" },
             "last_error": { "type": ["string", "null"] },
-            "telegram_enabled": { "type": "boolean" },
             "alert_media_policy": { "type": "string", "enum": ["metadata_only", "snapshot_on_critical"] }
           }
         },
@@ -356,7 +354,6 @@
         "failed_count": 0,
         "last_sent_at": "2026-12-09T14:40:15Z",
         "last_error": null,
-        "telegram_enabled": true,
         "alert_media_policy": "metadata_only"
       },
       "system": {

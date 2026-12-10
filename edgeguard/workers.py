@@ -1,4 +1,4 @@
-"""Worker-e asincrone de fundal: Hardware Watchdog + Inactivitate, Active Net Probe și Telegram Outbox."""
+"""Worker-e asincrone de fundal: Hardware Watchdog + Inactivitate, Active Net Probe și Alert Outbox."""
 
 from __future__ import annotations
 
@@ -15,9 +15,6 @@ from edgeguard.config import (
     NET_PROBE_INTERVAL_SEC,
     NET_PROBE_PORT,
     NET_PROBE_TIMEOUT_SEC,
-    TELEGRAM_BOT_TOKEN,
-    TELEGRAM_CHAT_ID,
-    is_safe_snapshot_path,
     logger,
 )
 
@@ -103,7 +100,7 @@ def kiosk_ws_count(hub: EdgeGuardHub) -> int:
 
 
 async def check_kiosk_ws_escalation(hub: EdgeGuardHub, now_mono: float) -> bool:
-    """Mecanică #38: escaladează pe Telegram (priority=3) dacă alarma e activă fără client Kiosk WS conectat."""
+    """Mecanică #38: escaladează prin outbox (priority=3) dacă alarma e activă fără client Kiosk WS conectat."""
     if (
         not hub.alarm_active
         or hub.alarm_acknowledged
@@ -123,7 +120,7 @@ async def check_kiosk_ws_escalation(hub: EdgeGuardHub, now_mono: float) -> bool:
     hub.rule_last_fired_mono["kiosk_ws_disconnected"] = now_mono
     msg = (
         f"Panou Kiosk WS deconectat în timpul alarmei active "
-        f"(neconfirmată de {int(elapsed)}s, 0 clienți WS) — escaladare Telegram."
+        f"(neconfirmată de {int(elapsed)}s, 0 clienți WS) — escaladare la distanță."
     )
     await hub.store.insert_event(
         rule="kiosk_ws_disconnected",
@@ -181,9 +178,13 @@ async def monitor_watchdog_and_inactivity_loop(
                 )
                 await hub.broadcast_state()
 
-        # 2. Regula 2: inactivity_seconds (15s Demo Mode / profil în producție)
+        # 1b. Securitate casă: timere (ieșire, confirmare, răspuns) și sabotaj (nod tăcut cât e armat)
+        await hub.security.tick(now_mono)
+
+        # 2. Regula 2: inactivity_seconds (15s Demo Mode / profil în producție);
+        #    suspendată cât timp casa e armată (nu e nimeni acasă)
         inactivity_rule = hub.current_profile_rules()["inactivity_seconds"]
-        if inactivity_rule.get("enabled", False):
+        if inactivity_rule.get("enabled", False) and not hub.security.is_armed:
             inactivity_elapsed = now_mono - hub.last_activity_mono
             inactivity_limit = hub.current_inactivity_threshold()
             if inactivity_elapsed >= inactivity_limit:
@@ -273,58 +274,9 @@ async def active_net_probe_loop(hub: EdgeGuardHub, stop_event: asyncio.Event) ->
 
 
 # =============================================================================
-# Background Loop 3: Telegram Alert Outbox Worker (httpx connect=2.0, read=3.0)
+# Background Loop 3: Alert Outbox Worker (httpx connect=2.0, read=3.0)
+# Canalul de livrare este `hub.outbox_sender`; fără canal, coada nu se procesează.
 # =============================================================================
-
-
-async def send_telegram_row(
-    client: httpx.AsyncClient, row: dict[str, Any]
-) -> tuple[Literal["sent", "pending", "failed"], str | None]:
-    base_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
-    message = str(row["message"])
-    snapshot_raw = row.get("snapshot_path")
-
-    async def _post_text() -> httpx.Response:
-        return await client.post(
-            f"{base_url}/sendMessage",
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": message},
-        )
-
-    resp: httpx.Response | None = None
-    safe_photo = is_safe_snapshot_path(snapshot_raw) if snapshot_raw else None
-
-    if safe_photo is not None:
-        try:
-            photo_bytes = await asyncio.to_thread(safe_photo.read_bytes)
-            resp = await client.post(
-                f"{base_url}/sendPhoto",
-                data={"chat_id": TELEGRAM_CHAT_ID, "caption": message[:1024]},
-                files={"photo": (safe_photo.name, photo_bytes, "image/jpeg")},
-            )
-        except FileNotFoundError:
-            logger.warning(
-                "Snapshot lipsă (%s) pentru outbox #%s; fallback automat text-only.",
-                safe_photo,
-                row["id"],
-            )
-            resp = await _post_text()
-        except OSError as exc:
-            logger.warning(
-                "Eroare citire snapshot (%s) pentru outbox #%s; fallback text-only.",
-                exc,
-                row["id"],
-            )
-            resp = await _post_text()
-    else:
-        resp = await _post_text()
-
-    if 200 <= resp.status_code < 300:
-        return "sent", None
-
-    sanitized_err = f"Telegram HTTP {resp.status_code}"
-    if 400 <= resp.status_code < 500 and resp.status_code != 429:
-        return "failed", sanitized_err
-    return "pending", sanitized_err
 
 
 async def compute_outbox_wait_timeout(hub: EdgeGuardHub) -> float:
@@ -360,7 +312,7 @@ async def alert_outbox_worker_loop(hub: EdgeGuardHub, stop_event: asyncio.Event)
             hub.outbox_wakeup_event.clear()
             hub.net_online_event.clear()
 
-            if hub.telegram_enabled and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID and hub.uplink_online:
+            if hub.outbox_sender is not None and hub.uplink_online:
                 pending_rows = await hub.store.fetch_pending_outbox(limit=10)
                 max_retries = hub.outbox_max_retries()
                 storm_until = float(getattr(hub, "_outbox_storm_until_mono", 0.0))
@@ -389,13 +341,13 @@ async def alert_outbox_worker_loop(hub: EdgeGuardHub, stop_event: asyncio.Event)
                         effective_row = row
 
                     try:
-                        new_status, err = await hub._send_telegram_row(client, effective_row)
+                        new_status, err = await hub._send_outbox_row(client, effective_row)
                     except httpx.HTTPError as exc:
                         new_status = "pending"
                         err = f"Network error: {type(exc).__name__}"
 
                     call_end = time.monotonic()
-                    if err == "Telegram HTTP 429" or (call_end - t0) > STORM_SLOW_CALL_SEC:
+                    if (err or "").endswith("HTTP 429") or (call_end - t0) > STORM_SLOW_CALL_SEC:
                         new_until = max(storm_until, call_end + STORM_WINDOW_SEC)
                         storm_until = new_until
                         hub._outbox_storm_until_mono = new_until

@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Awaitable, Callable, Literal
 
 import httpx
 from fastapi import HTTPException, WebSocket
@@ -35,8 +35,14 @@ from edgeguard.config import (
     utc_now_iso,
 )
 from edgeguard.models import TelemetryIn, TelemetryOut, VisionIn, VisionOut
+from edgeguard.security import SecurityController
 from edgeguard.store import SQLiteStore
 from edgeguard import workers as _workers
+
+OutboxSender = Callable[
+    [httpx.AsyncClient, dict[str, Any]],
+    Awaitable[tuple[Literal["sent", "pending", "failed"], str | None]],
+]
 
 
 class EdgeGuardHub:
@@ -51,13 +57,18 @@ class EdgeGuardHub:
         self.demo_mode: bool = bool(self.profiles_doc.get("demo_mode", False))
 
         notif = self.profiles_doc.get("notifications", {})
-        self.telegram_enabled: bool = bool(notif.get("telegram_enabled", True))
+        # Canalul de livrare a alertelor la distanță (încă neconfigurat): corutină
+        # (client, row) -> ("sent" | "pending" | "failed", eroare). Fără canal, alertele rămân locale.
+        self.outbox_sender: OutboxSender | None = None
         self.alert_media_policy: Literal["metadata_only", "snapshot_on_critical"] = notif.get(
             "alert_media_policy", "metadata_only"
         )
 
         # Override dinamic prag MQ-2 per profil (setat prin /api/calibrate_mq și persistat în runtime_state.json)
         self.gas_threshold_override: dict[str, int] = {}
+
+        # Modul „Securitate casă” (armare, confirmare mișcare, escaladare)
+        self.security = SecurityController(self)
 
         # Încarcă starea runtime persistată peste valorile implicite din profiles.json (fără a modifica profiles.json)
         self._load_runtime_state()
@@ -185,8 +196,6 @@ class EdgeGuardHub:
         if isinstance(raw_state.get("demo_mode"), bool):
             self.demo_mode = raw_state["demo_mode"]
 
-        if isinstance(raw_state.get("telegram_enabled"), bool):
-            self.telegram_enabled = raw_state["telegram_enabled"]
 
         policy = raw_state.get("alert_media_policy")
         if policy in ("metadata_only", "snapshot_on_critical"):
@@ -206,6 +215,8 @@ class EdgeGuardHub:
                     cleaned[prof_name] = thresh
             self.gas_threshold_override = cleaned
 
+        self.security.restore(raw_state.get("security"))
+
         logger.info(
             "Stare runtime încărcată din %s (profil=%s, demo=%s).",
             loaded_path,
@@ -217,9 +228,9 @@ class EdgeGuardHub:
         return {
             "active_profile": self.active_profile,
             "demo_mode": self.demo_mode,
-            "telegram_enabled": self.telegram_enabled,
             "alert_media_policy": self.alert_media_policy,
             "gas_threshold_override": dict(self.gas_threshold_override),
+            "security": self.security.persist_payload(),
             "updated_at": utc_now_iso(),
         }
 
@@ -382,12 +393,17 @@ class EdgeGuardHub:
         message: str,
         request_snapshot: bool,
     ) -> None:
-        """Rulează non-blocant: solicită /snapshot (timeout 2s), scrie în alert_outbox și trezește worker-ul."""
+        """Rulează non-blocant: solicită /snapshot (timeout 2s); dacă există un canal de livrare,
+        scrie în alert_outbox și trezește worker-ul."""
         snapshot_path: str | None = None
         if request_snapshot:
             captured_path = await self._request_snapshot_nonblocking(rule, severity)
             if self.alert_media_policy == "snapshot_on_critical" and severity == "critical":
                 snapshot_path = captured_path
+
+        if self.outbox_sender is None:
+            await self.broadcast_state()
+            return
 
         outbox_msg = (
             f"[EdgeGuard · {self.active_profile.upper()} · {severity.upper()}] "
@@ -498,6 +514,11 @@ class EdgeGuardHub:
         else:
             self.last_unknown_rfid = uid
 
+        # Securitate casă: dublă apropiere = armare; cu sistemul armat, cardul deschide fereastra de cod.
+        # Cât e armat, cardul singur nu deblochează panoul (un UID clonat nu trebuie să ajungă admin).
+        house_was_armed = self.security.is_monitoring
+        await self.security.on_card(uid, label, bool(entry), now_mono)
+
         # Actualizează fereastra RFID autorizată pentru regulile PIR/Vision
         pir_allowed = self.current_profile_rules()["pir_requires_rfid_window_sec"].get(
             "allowed_roles", ["parent", "caregiver"]
@@ -515,7 +536,7 @@ class EdgeGuardHub:
             self.pending_relay_cmd = "UNLOCK:10000"
             self._mark_relay_transition(now_mono)
             # Doar cartelele înrolate în SQLite deblochează panoul (nu și cele demo din profiles.json)
-            if db_card is not None and self.access is not None:
+            if db_card is not None and self.access is not None and not house_was_armed:
                 level = self.access.login_card(uid, role, label)
                 if level is not None:
                     await self.store.insert_event(
@@ -614,6 +635,10 @@ class EdgeGuardHub:
         # Reset timer inactivitate la PIR
         if payload.pir and rules["inactivity_seconds"].get("reset_on_pir", True):
             self.last_activity_mono = now_mono
+
+        # Casă armată: mișcarea PIR merge la modulul de securitate, nu la regulile de profil
+        if payload.pir:
+            await self.security.on_motion("pir", now_mono)
 
         # Detecție tranziție releu hardware (pentru #27)
         if (
@@ -725,7 +750,7 @@ class EdgeGuardHub:
 
         # Regula 3: pir_requires_rfid_window_sec
         pir_rule = rules["pir_requires_rfid_window_sec"]
-        if pir_rule.get("enabled", False) and payload.pir:
+        if pir_rule.get("enabled", False) and payload.pir and not self.security.is_armed:
             window_sec = float(pir_rule.get("window_seconds", 15))
             allowed_roles = pir_rule.get("allowed_roles", ["parent", "caregiver"])
             has_recent_rfid = (
@@ -784,9 +809,15 @@ class EdgeGuardHub:
         ):
             self.last_activity_mono = now_mono
 
-        # Regula 4: vision_roi_alert
+        self.security.note_vision_report(now_mono)
+        if payload.motion_in_roi or payload.person_present:
+            await self.security.on_motion(
+                "vision", now_mono, {"roi_id": payload.roi_id, "confidence": payload.confidence}
+            )
+
+        # Regula 4: vision_roi_alert (suspendată cât timp casa e armată)
         vision_rule = rules["vision_roi_alert"]
-        if vision_rule.get("enabled", False):
+        if vision_rule.get("enabled", False) and not self.security.is_armed:
             require_both = bool(vision_rule.get("require_person_and_motion", True))
             triggered = (
                 (payload.person_present and payload.motion_in_roi)
@@ -1106,6 +1137,7 @@ class EdgeGuardHub:
                 "active_rules": sorted(self.active_rules),
                 "acknowledged": self.alarm_acknowledged,
             },
+            "security": self.security.snapshot(now_mono),
             "last_unknown_rfid": self.last_unknown_rfid,
             "camera_viewers": self.active_camera_viewers(),
             "rfid_cards": self._merge_rfid_cards(db_rfid_cards),
@@ -1113,7 +1145,6 @@ class EdgeGuardHub:
             "events": events,
             "outbox": {
                 **outbox_stats,
-                "telegram_enabled": self.telegram_enabled,
                 "alert_media_policy": self.alert_media_policy,
             },
             "system": {
@@ -1198,10 +1229,12 @@ class EdgeGuardHub:
     async def active_net_probe_loop(self, stop_event: asyncio.Event) -> None:
         await _workers.active_net_probe_loop(self, stop_event)
 
-    async def _send_telegram_row(
+    async def _send_outbox_row(
         self, client: httpx.AsyncClient, row: dict[str, Any]
     ) -> tuple[Literal["sent", "pending", "failed"], str | None]:
-        return await _workers.send_telegram_row(client, row)
+        if self.outbox_sender is None:
+            return "pending", "Niciun canal de livrare configurat"
+        return await self.outbox_sender(client, row)
 
     async def _compute_outbox_wait_timeout(self) -> float:
         return await _workers.compute_outbox_wait_timeout(self)

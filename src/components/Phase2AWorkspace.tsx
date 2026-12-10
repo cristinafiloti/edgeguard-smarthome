@@ -61,11 +61,11 @@ const CORE_MODULES: Record<
   },
   workers: {
     label: 'edgeguard/workers.py',
-    title: 'edgeguard/workers.py — Watchdog, Net Probe & Telegram Outbox',
+    title: 'edgeguard/workers.py — Watchdog, Net Probe & Alert Outbox',
     filename: 'workers.py',
     targetPath: '/opt/edge_guard/edgeguard/workers.py',
     summary:
-      'Bucle asincrone de fundal: Watchdog nod hardware (stale/offline) + inactivitate, Active Net Probe (1.1.1.1:443) și worker Telegram cu backoff exponențial.',
+      'Bucle asincrone de fundal: Watchdog nod hardware (stale/offline) + inactivitate, Active Net Probe (1.1.1.1:443) și worker alert_outbox cu backoff exponențial.',
     content: workersPyRaw,
   },
   models: {
@@ -143,7 +143,7 @@ const SUBSYSTEMS = [
   },
   {
     name: 'Persistență Runtime (runtime_state.json)',
-    spec: 'Salvare atomică (fișier temporar + os.replace) în /var/lib/edge_guard/runtime_state.json (override EDGE_STATE_PATH) pentru active_profile, demo_mode, telegram_enabled, alert_media_policy și gas_threshold_override; se încarcă peste profiles.json fără a modifica fișierul versionat.',
+    spec: 'Salvare atomică (fișier temporar + os.replace) în /var/lib/edge_guard/runtime_state.json (override EDGE_STATE_PATH) pentru active_profile, demo_mode, alert_media_policy și gas_threshold_override; se încarcă peste profiles.json fără a modifica fișierul versionat.',
   },
   {
     name: 'Watchdog Nod Hardware',
@@ -154,8 +154,8 @@ const SUBSYSTEMS = [
     spec: 'La 3s: asyncio.open_connection("1.1.1.1", 443), timeout 1.5s. Tranziția OFFLINE -> ONLINE setează net_online_event și trezește instant worker-ul outbox.',
   },
   {
-    name: 'Worker alert_outbox (Telegram)',
-    spec: 'httpx.AsyncClient (connect=2.0, read=3.0) cu backoff exponențial real (next_attempt_at, bază outbox_retry_backoff_sec=30s, max outbox_max_retries=5 din profiles.json). Trimite sendMessage / sendPhoto cu fallback text-only la FileNotFoundError; marchează 4xx (exceptând 429) ca failed.',
+    name: 'Worker alert_outbox',
+    spec: 'httpx.AsyncClient (connect=2.0, read=3.0) cu backoff exponențial real (next_attempt_at, bază outbox_retry_backoff_sec=30s, max outbox_max_retries=5 din profiles.json). Livrarea se face prin canalul hub.outbox_sender; fără canal configurat, alertele rămân locale.',
   },
   {
     name: 'Snapshot Non-Blocant',

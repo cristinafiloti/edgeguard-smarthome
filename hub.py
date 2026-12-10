@@ -6,7 +6,7 @@ Implementarea completă este modularizată în pachetul `edgeguard/`:
 - `edgeguard/models.py`: modele Pydantic stricte (contract Faza 1)
 - `edgeguard/store.py`: `SQLiteStore` (WAL, fallback automat SD, `events` + `alert_outbox`)
 - `edgeguard/rules.py`: `EdgeGuardHub` (motor reguli, CareLedger RFID, acknowledge, calibrare MQ)
-- `edgeguard/workers.py`: watchdog + inactivitate, Active Net Probe și worker Telegram outbox
+- `edgeguard/workers.py`: watchdog + inactivitate, Active Net Probe și worker alert outbox
 - `edgeguard/api.py`: aplicația FastAPI `app`, middleware IP + `X-API-Key` și rutele HTTP/WS
 """
 
@@ -50,8 +50,6 @@ from edgeguard.config import (  # noqa: E402
     SNAPSHOT_ENDPOINT,
     SSD_DB_PATH,
     SSD_MOUNT_POINT,
-    TELEGRAM_BOT_TOKEN,
-    TELEGRAM_CHAT_ID,
     VISION_LATEST_FRAME_ENDPOINT,
     WATCHDOG_DEMO_SEC,
     WATCHDOG_NORMAL_SEC,
@@ -137,8 +135,6 @@ __all__ = [
     "OUTBOX_RETRY_BACKOFF_SEC",
     "OUTBOX_MAX_BACKOFF_SEC",
     "EDGE_API_KEY",
-    "TELEGRAM_BOT_TOKEN",
-    "TELEGRAM_CHAT_ID",
 ]
 
 

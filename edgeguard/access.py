@@ -55,6 +55,7 @@ _GUEST_GET = frozenset(
         "/api/home/history",
         "/api/home/events",
         "/api/access",
+        "/api/security",
     }
 )
 # Rute de comandă permise în modul dashboard (lumini, temperatură, sesiune)
@@ -68,6 +69,9 @@ _GUEST_ANY = frozenset(
         "/api/access/pin",
         "/api/device/self",
         "/api/sos",
+        # Protejate de cod (și card), nu de nivelul sesiunii: oricine știe codul poate opri alarma
+        "/api/security/disarm",
+        "/api/security/resolve",
     }
 )
 # Camerele din planul casei (lumină, climat, jaluzele) — comenzi de bază, ca luminile și termostatul
@@ -81,6 +85,8 @@ _USER_PATHS = frozenset(
         "/api/home/weather/refresh",
         "/api/home/geocode",
         "/api/vision/frame",
+        "/api/security/arm",
+        "/api/security/escalate",
     }
 )
 

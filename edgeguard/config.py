@@ -99,6 +99,7 @@ CONTROL_PREFIX_PATHS: tuple[str, ...] = (
     "/api/devices",
     "/api/device/",
     "/api/sos",
+    "/api/security",
     "/app",
 )
 
@@ -106,6 +107,13 @@ CONTROL_PREFIX_PATHS: tuple[str, ...] = (
 # Oprită = comportamentul vechi: rutele panoului acceptă exclusiv localhost.
 MOBILE_ENABLED = os.environ.get("EDGE_MOBILE_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 DEVICE_COOKIE = "eg_device"
+# Acces de la distanță prin VPN (Tailscale): portul local pe care `tailscale serve` aduce cererile
+# (0 = oprit) și adresa HTTPS publicată în tailnet, folosită în codul QR de asociere.
+try:
+    REMOTE_PROXY_PORT = int(os.environ.get("EDGE_REMOTE_PROXY_PORT", "0").strip() or 0)
+except ValueError:
+    REMOTE_PROXY_PORT = 0
+REMOTE_URL = os.environ.get("EDGE_REMOTE_URL", "").strip().rstrip("/")
 # Rețeaua izolată a Arduino-ului (AP wlan0) nu are acces la aplicația de telefon.
 AP_SUBNET_PREFIX = "192.168.4."
 
@@ -130,8 +138,6 @@ OUTBOX_RETRY_BACKOFF_SEC = 30.0
 OUTBOX_MAX_BACKOFF_SEC = 900.0
 
 EDGE_API_KEY = os.environ.get("EDGE_API_KEY", "").strip()
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 
 def utc_now_iso() -> str:

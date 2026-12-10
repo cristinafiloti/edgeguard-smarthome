@@ -24,7 +24,6 @@
     }
   },
   "notifications": {
-    "telegram_enabled": true,
     "alert_media_policy": "metadata_only",
     "allowed_media_policies": ["metadata_only", "snapshot_on_critical"],
     "outbox_max_retries": 5,

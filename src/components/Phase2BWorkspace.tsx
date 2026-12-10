@@ -81,7 +81,6 @@ function buildPreviewSnapshot(preset: PreviewPreset): Record<string, unknown> {
         failed_count: 0,
         last_sent_at: nowIso,
         last_error: null,
-        telegram_enabled: true,
         alert_media_policy: 'metadata_only',
       },
       system: {
@@ -139,7 +138,6 @@ function buildPreviewSnapshot(preset: PreviewPreset): Record<string, unknown> {
         failed_count: 0,
         last_sent_at: null,
         last_error: 'Network error: ConnectTimeout',
-        telegram_enabled: true,
         alert_media_policy: 'snapshot_on_critical',
       },
       system: {
@@ -192,7 +190,6 @@ function buildPreviewSnapshot(preset: PreviewPreset): Record<string, unknown> {
         failed_count: 0,
         last_sent_at: nowIso,
         last_error: null,
-        telegram_enabled: true,
         alert_media_policy: 'metadata_only',
       },
       system: {
@@ -239,7 +236,6 @@ function buildPreviewSnapshot(preset: PreviewPreset): Record<string, unknown> {
       failed_count: 0,
       last_sent_at: nowIso,
       last_error: null,
-      telegram_enabled: true,
       alert_media_policy: 'metadata_only',
     },
     system: {

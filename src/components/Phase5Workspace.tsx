@@ -19,7 +19,7 @@ const QA_CHECKS = [
   {
     check: 'timedatectl NTP',
     expected: 'NTPSynchronized=yes',
-    purpose: 'Garantează timestamp-uri corecte în SQLite, snapshot-uri și alerte Telegram.',
+    purpose: 'Garantează timestamp-uri corecte în SQLite, snapshot-uri și alerte.',
   },
   {
     check: 'GET 127.0.0.1:8000/health',
