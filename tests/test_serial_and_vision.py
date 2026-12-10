@@ -385,6 +385,37 @@ def test_vision_http_latest_jpg_ram_only_endpoint(tmp_path: Path) -> None:
         thread.join(timeout=2.0)
 
 
+def test_vision_frame_buffer_jpeg_cache_and_wait_for_new_frame() -> None:
+    """Același cadru se codează o singură dată; ``after`` așteaptă un cadru mai nou (cu limită de timp)."""
+    pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    import threading
+    import time
+    import vision
+
+    buf = vision.FrameBuffer()
+    assert buf.get_jpeg() == (None, 0)
+
+    buf.update(np.full((vision.FRAME_HEIGHT, vision.FRAME_WIDTH, 3), 60, dtype=np.uint8), "2026-12-10T10:00:00.000Z")
+    first, seq1 = buf.get_jpeg()
+    again, seq_again = buf.get_jpeg()
+    assert seq1 == seq_again == 1 and first[:2] == b"\xff\xd8"
+    assert again is first  # din cache, fără o nouă codare
+
+    # Fără cadru nou: revine după timeout cu cadrul existent
+    t0 = time.monotonic()
+    _data, seq = buf.get_jpeg(after=1, wait_sec=0.2)
+    assert seq == 1 and time.monotonic() - t0 >= 0.15
+
+    # Cadru nou sosit în timpul așteptării: răspunde imediat cu el
+    timer = threading.Timer(0.1, lambda: buf.update(np.full((vision.FRAME_HEIGHT, vision.FRAME_WIDTH, 3), 200, dtype=np.uint8), "x"))
+    timer.start()
+    t0 = time.monotonic()
+    data2, seq2 = buf.get_jpeg(after=1, wait_sec=2.0)
+    timer.join()
+    assert seq2 == 2 and data2 != first and time.monotonic() - t0 < 1.0
+
+
 def test_vision_thermal_guard_hysteresis_and_throttled_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

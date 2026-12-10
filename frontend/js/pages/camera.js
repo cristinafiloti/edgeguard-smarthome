@@ -1,9 +1,9 @@
-// Camera live (pe telefon și pe panou): cadre JPEG din hub, cât de repede răspunde camera (~3–5/s).
+// Camera live (pe telefon și pe panou): cadre JPEG din hub, fiecare cadru nou o singură dată (~10/s).
 import { canCamera } from '../access.js';
 import { icon } from '../icons.js';
 import { $, esc, toast } from '../ui.js';
 
-const MIN_GAP_MS = 200; // cel mult ~5 cadre pe secundă
+const MIN_GAP_MS = 50; // plafon de siguranță: cel mult ~20 de cereri pe secundă
 
 export default {
   mount(root) {
@@ -29,6 +29,7 @@ export default {
     let stopped = false;
     let paused = false;
     let lastUrl = null;
+    let seq = null; // ultimul cadru primit: serverul răspunde abia când are unul mai nou
     let frames = 0;
     let since = performance.now();
 
@@ -49,8 +50,10 @@ export default {
         }
         const t0 = performance.now();
         try {
-          const res = await fetch(`/api/vision/frame?t=${Date.now()}`, { cache: 'no-store' });
+          const res = await fetch(`/api/vision/frame?${seq === null ? '' : `after=${seq}&`}t=${Date.now()}`, { cache: 'no-store' });
           if (!res.ok) throw new Error(res.status === 403 ? 'blocked' : 'offline');
+          const next = Number(res.headers.get('X-Frame-Seq'));
+          seq = Number.isFinite(next) && next > 0 ? next : null;
           const blob = await res.blob();
           const url = URL.createObjectURL(blob);
           await new Promise((ok) => { img.onload = ok; img.onerror = ok; img.src = url; });
@@ -67,6 +70,7 @@ export default {
           }
           await sleep(Math.max(0, MIN_GAP_MS - (performance.now() - t0)));
         } catch (e) {
+          seq = null;
           live.classList.remove('on');
           live.querySelector('span').textContent = e.message === 'blocked' ? 'Blocată' : 'Cameră offline';
           showMsg(e.message === 'blocked' ? 'Camera live nu este disponibilă pentru acest profil.' : 'Camera nu răspunde. Reîncerc…');

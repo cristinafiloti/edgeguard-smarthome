@@ -2,7 +2,8 @@
 """EdgeGuard Phase 3 — Standalone Vision & Snapshot Micro-Service (vision.py).
 
 Rulează ca proces separat de hub.py (prin edge-vision.service):
-- Captură 640x360 @ 3-5 FPS cu picamera2 (RGB888) pentru Raspberry Pi Camera v2 (CSI).
+- Captură 640x360 cu picamera2 (RGB888) pentru Raspberry Pi Camera v2 (CSI): imagine live
+  până la ~10 FPS, detecția de mișcare rulează separat la 3-5 FPS.
 - Detecție de mișcare în ROI prin frame differencing în RAM (fundal adaptiv,
   prag de arie minimă și debounce 2-3 frame-uri). Zero video salvat pe disc.
 - LIMITARE CUNOSCUTĂ (`person_present`): câmpul `person_present` din payload-ul
@@ -85,6 +86,11 @@ FRAME_WIDTH = 640
 FRAME_HEIGHT = 360
 TARGET_FPS = max(3.0, min(5.0, float(os.environ.get("EDGE_VISION_FPS", "4.0"))))
 FRAME_INTERVAL_SEC = 1.0 / TARGET_FPS
+# Imaginea live se capturează mai des decât rulează detecția (care rămâne la TARGET_FPS).
+LIVE_FPS = max(TARGET_FPS, min(15.0, float(os.environ.get("EDGE_VISION_LIVE_FPS", "10.0"))))
+LIVE_JPEG_QUALITY = 70
+# Cât așteaptă GET /latest.jpg?after=N un cadru nou (long-poll), ca să nu se trimită de două ori același cadru.
+MAX_FRAME_WAIT_SEC = 1.0
 
 ROI_ID = os.environ.get("EDGE_ROI_ID", "main_zone")
 ROI_X = max(0, min(FRAME_WIDTH - 32, int(os.environ.get("EDGE_ROI_X", "80"))))
@@ -228,14 +234,42 @@ class FrameBuffer:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._new_frame = threading.Condition(self._lock)
+        self._encode_lock = threading.Lock()
         self._frame: np.ndarray | None = None
         self._captured_at: str | None = None
+        self._seq = 0
+        self._jpeg: bytes | None = None
+        self._jpeg_seq = -1
 
     def update(self, frame: np.ndarray, timestamp_iso: str) -> None:
         copied = frame.copy()
-        with self._lock:
+        with self._new_frame:
             self._frame = copied
             self._captured_at = timestamp_iso
+            self._seq += 1
+            self._new_frame.notify_all()
+
+    def get_jpeg(self, after: int | None = None, wait_sec: float = 0.0) -> tuple[bytes | None, int]:
+        """JPEG-ul ultimului cadru, codat o singură dată per cadru oricâți clienți îl cer.
+
+        Cu ``after`` așteaptă (cel mult ``wait_sec``) un cadru mai nou decât ``after``.
+        """
+        with self._new_frame:
+            if after is not None and wait_sec > 0:
+                self._new_frame.wait_for(lambda: self._seq > after, timeout=wait_sec)
+            if self._frame is None:
+                return None, 0
+            frame, seq = self._frame, self._seq
+        with self._encode_lock:
+            if self._jpeg_seq == seq and self._jpeg is not None:
+                return self._jpeg, seq
+            # Cadrul stocat nu se mai modifică după update(), deci se poate coda fără lacăt.
+            ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), LIVE_JPEG_QUALITY])
+            if not ok:
+                return None, seq
+            self._jpeg, self._jpeg_seq = encoded.tobytes(), seq
+            return self._jpeg, seq
 
     def get_copy(self) -> tuple[np.ndarray | None, str | None]:
         with self._lock:
@@ -490,27 +524,28 @@ def create_snapshot_handler(
                 self._send_json(200, health_payload)
                 return
             if route == "/latest.jpg":
-                frame, _captured_at = buffer.get_copy()
-                if frame is None:
-                    self._send_json(503, {"ok": False, "error": "Niciun frame disponibil încă în RAM."})
-                    return
+                after: int | None = None
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                for part in query.split("&"):
+                    key, _, value = part.partition("=")
+                    if key == "after" and value.isdigit():
+                        after = int(value)
                 try:
-                    ok, encoded = cv2.imencode(
-                        ".jpg",
-                        frame,
-                        [int(cv2.IMWRITE_JPEG_QUALITY), 75],
-                    )
+                    jpg_bytes, seq = buffer.get_jpeg(after, MAX_FRAME_WAIT_SEC)
                 except cv2.error as exc:
                     self._send_json(500, {"ok": False, "error": f"Eroare codare JPEG: {exc}"})
                     return
-                if not ok:
-                    self._send_json(500, {"ok": False, "error": "Codarea JPEG a eșuat."})
+                if jpg_bytes is None:
+                    if seq == 0:
+                        self._send_json(503, {"ok": False, "error": "Niciun frame disponibil încă în RAM."})
+                    else:
+                        self._send_json(500, {"ok": False, "error": "Codarea JPEG a eșuat."})
                     return
-                jpg_bytes = encoded.tobytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(jpg_bytes)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Seq", str(seq))
                 self.end_headers()
                 self.wfile.write(jpg_bytes)
                 return
@@ -592,14 +627,16 @@ def main() -> int:
         # În picamera2, RGB888 produce ordinea de octeți compatibilă direct cu OpenCV BGR
         video_cfg = picam2.create_video_configuration(
             main={"size": (FRAME_WIDTH, FRAME_HEIGHT), "format": "RGB888"},
-            controls={"FrameDurationLimits": (200000, 333333)},  # 3 - 5 FPS hardware
+            # Live până la LIVE_FPS; în lumină slabă senzorul poate coborî până la 3 FPS.
+            controls={"FrameDurationLimits": (int(1_000_000 / LIVE_FPS), 333333)},
         )
         picam2.configure(video_cfg)
         picam2.start()
         logger.info(
-            "Picamera2 pornită (%dx%d RGB888 @ %.1f FPS, ROI=%s [%d,%d %dx%d], debounce=%d/%d).",
+            "Picamera2 pornită (%dx%d RGB888, live %.1f FPS, detecție %.1f FPS, ROI=%s [%d,%d %dx%d], debounce=%d/%d).",
             FRAME_WIDTH,
             FRAME_HEIGHT,
+            LIVE_FPS,
             TARGET_FPS,
             ROI_ID,
             ROI_X,
@@ -612,13 +649,25 @@ def main() -> int:
 
         last_sent_state: tuple[bool, bool] | None = None
         last_post_mono = 0.0
+        next_detect_mono = 0.0
 
         while not stop_event.is_set():
             loop_start = time.monotonic()
+            detect_fps = max(0.1, thermal_guard.poll())
+            # Când e prea cald, și imaginea live coboară la ritmul redus al detecției.
+            live_fps = detect_fps if thermal_guard.degraded else LIVE_FPS
 
             frame = picam2.capture_array("main")
             now_iso = utc_now_iso()
             frame_buffer.update(frame, now_iso)
+
+            # Detecția de mișcare rulează doar la TARGET_FPS, nu la fiecare cadru live.
+            if loop_start < next_detect_mono:
+                sleep_for = 1.0 / live_fps - (time.monotonic() - loop_start)
+                if sleep_for > 0:
+                    stop_event.wait(sleep_for)
+                continue
+            next_detect_mono = max(next_detect_mono + 1.0 / detect_fps, loop_start)
 
             person_present, motion_in_roi, confidence = detector.process(frame)
             current_state = (person_present, motion_in_roi)
@@ -639,7 +688,7 @@ def main() -> int:
                 last_sent_state = current_state
                 last_post_mono = now_mono
 
-            frame_interval = 1.0 / max(0.1, thermal_guard.poll())
+            frame_interval = 1.0 / live_fps
             elapsed = time.monotonic() - loop_start
             sleep_for = frame_interval - elapsed
             if sleep_for > 0:

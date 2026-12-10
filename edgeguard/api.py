@@ -113,6 +113,10 @@ async def lifespan(_app: FastAPI):
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        global _vision_client
+        if _vision_client is not None:
+            await _vision_client.aclose()
+            _vision_client = None
         await store.close()
 
 
@@ -372,21 +376,34 @@ async def post_rfid_delete(body: RfidCardDeleteIn) -> dict[str, Any]:
     return await hub.delete_rfid_card(uid_raw=body.uid)
 
 
+_vision_client: httpx.AsyncClient | None = None
+
+
+def _vision_http() -> httpx.AsyncClient:
+    """Client HTTP refolosit pentru cadrele camerei (fără conexiune nouă la fiecare cadru)."""
+    global _vision_client
+    if _vision_client is None or _vision_client.is_closed:
+        _vision_client = httpx.AsyncClient(timeout=httpx.Timeout(2.5, connect=1.0))
+    return _vision_client
+
+
 @app.get("/api/vision/frame")
-async def get_vision_frame() -> Response:
-    """Proxy local RAM-only către http://127.0.0.1:8001/latest.jpg (timeout 1.5s, zero disc)."""
+async def get_vision_frame(after: int | None = Query(default=None, ge=0)) -> Response:
+    """Proxy local RAM-only către http://127.0.0.1:8001/latest.jpg (zero disc).
+
+    Cu ``after`` (numărul ultimului cadru primit) răspunsul vine abia când există un cadru nou,
+    așa că imaginea live merge la ritmul camerei, fără cadre duplicate.
+    """
     if access.is_device:
         await hub.note_camera_viewer(access.device["name"], access.session or {})
-    timeout = httpx.Timeout(1.5)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get(VISION_LATEST_FRAME_ENDPOINT)
-            if resp.status_code == 200 and resp.content:
-                return Response(
-                    content=resp.content,
-                    media_type="image/jpeg",
-                    headers={"Cache-Control": "no-store"},
-                )
+        params = {"after": str(after)} if after is not None else None
+        resp = await _vision_http().get(VISION_LATEST_FRAME_ENDPOINT, params=params)
+        if resp.status_code == 200 and resp.content:
+            headers = {"Cache-Control": "no-store"}
+            if "x-frame-seq" in resp.headers:
+                headers["X-Frame-Seq"] = resp.headers["x-frame-seq"]
+            return Response(content=resp.content, media_type="image/jpeg", headers=headers)
     except Exception as exc:
         logger.debug("Proxy /api/vision/frame indisponibil: %s", exc)
     return JSONResponse(
