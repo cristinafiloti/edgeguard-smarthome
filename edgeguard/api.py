@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import os
 import time
+import zipfile
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 from edgeguard.config import (
@@ -25,6 +34,10 @@ from edgeguard.config import (
     FIXED_PROFILE,
     FRONTEND_DIR,
     VISION_LATEST_FRAME_ENDPOINT,
+    EDGE_API_KEY,
+    SIGNED_TELEMETRY,
+    CLIP_NAME_PATTERN,
+    find_clip,
     is_loopback_ip,
     is_telemetry_ip_allowed,
     logger,
@@ -51,10 +64,13 @@ from edgeguard.models import (
     SecurityCodeIn,
     SecuritySettingsIn,
     DuressCodeIn,
+    PushSubscribeIn,
+    PushUnsubscribeIn,
     RfidCardAddIn,
     RfidCardDeleteIn,
     RoomUpdateIn,
     TelemetryIn,
+    TelemetrySessionIn,
     TelemetryOut,
     ThermostatQuickIn,
     VacuumCommandIn,
@@ -63,6 +79,7 @@ from edgeguard.models import (
 )
 from edgeguard.access import LEVEL_LABELS, PERSON_ROLES, AccessRouter, PanelAccess, has_level, required_level
 from edgeguard.devices import DEVICE_MODES, DeviceRegistry
+from edgeguard.integrity import SignatureError, TelemetryAuth, clip_key, decrypt_clip
 from edgeguard.home import HomeController, normalize_iso_utc
 from edgeguard.remote import RemoteProxyMiddleware
 from edgeguard.rules import EdgeGuardHub
@@ -98,6 +115,7 @@ async def lifespan(_app: FastAPI):
         await hub.save_runtime_state()
     await home.load()
     await hub.security.load()
+    await hub.push.load()
     tasks = [
         asyncio.create_task(home.control_loop(stop_bg_event)),
         asyncio.create_task(home.weather_loop(stop_bg_event)),
@@ -186,7 +204,7 @@ async def strict_ip_and_key_middleware(request: Request, call_next):
             )
         return await _control_request(request, call_next, path)
     # 2. /api/telemetry acceptă exclusiv 192.168.4.x sau 127.0.0.1 + X-API-Key
-    if path == "/api/telemetry":
+    if path in ("/api/telemetry", "/api/telemetry/session"):
         if not is_telemetry_ip_allowed(client_host):
             return JSONResponse(
                 status_code=403,
@@ -221,7 +239,7 @@ async def _control_request(request: Request, call_next, path: str):
     # Nivel de acces al panoului (mod dashboard / utilizator / admin, deblocat cu RFID)
     needed = required_level(request.method, path)
     # Camera live: copiii intrați cu PIN nu au acces (pe niciun ecran).
-    if path == "/api/vision/frame" and has_level(access.effective_level(), needed) and not access.camera_allowed():
+    if path in ("/api/vision/frame", "/api/vision/clip") and has_level(access.effective_level(), needed) and not access.camera_allowed():
         return JSONResponse(status_code=403, content={"detail": "Camera live nu este disponibilă pentru acest profil."})
     current = access.effective_level()
     if not has_level(current, needed):
@@ -275,14 +293,69 @@ async def health_check() -> dict[str, Any]:
     }
 
 
-@app.post("/api/telemetry", response_model=TelemetryOut, response_model_exclude_none=True)
+telemetry_auth = TelemetryAuth(EDGE_API_KEY)
+_last_reject_event_mono = float("-inf")
+_REJECT_LABELS = {
+    "unsigned": "mesaj nesemnat (serviciu vechi, neactualizat?)",
+    "signature": "semnătură greșită",
+    "session": "sesiune necunoscută",
+    "replay": "mesaj vechi retrimis",
+}
+
+
+async def require_signature(request: Request) -> None:
+    """Verifică HMAC-ul și contorul mesajului (vezi edgeguard/integrity.py) înainte de orice prelucrare."""
+    global _last_reject_event_mono
+    host = request.client.host if request.client else None
+    required = SIGNED_TELEMETRY == "require" or (SIGNED_TELEMETRY == "local" and is_loopback_ip(host))
+    try:
+        telemetry_auth.verify(request.headers, request.url.path, await request.body(), required=required)
+    except SignatureError as exc:
+        # O sesiune pierdută la repornirea hub-ului e normală; restul merită văzut în jurnal (cel mult o dată pe minut)
+        now_mono = time.monotonic()
+        if exc.reason != "session" and now_mono - _last_reject_event_mono >= 60.0:
+            _last_reject_event_mono = now_mono
+            await store.insert_event(
+                rule="telemetry_rejected",
+                severity="warning",
+                message=f"Date respinse pe {request.url.path}: {_REJECT_LABELS.get(exc.reason, exc.reason)}.",
+                details={"reason": exc.reason, "client": host, "sender": request.headers.get("X-EG-Sender")},
+            )
+        raise HTTPException(status_code=exc.status, detail=exc.detail, headers={"X-EG-Reason": exc.reason})
+
+
+@app.post("/api/telemetry/session")
+async def post_telemetry_session(body: TelemetrySessionIn) -> dict[str, Any]:
+    """Deschide o sesiune de semnare pentru un expeditor; contorul lui pornește de la zero."""
+    try:
+        return {"session": telemetry_auth.open_session(body.sender)}
+    except SignatureError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+@app.get("/api/home/integrity")
+async def get_integrity() -> dict[str, Any]:
+    """Verifică lanțul jurnalului de evenimente și arată starea semnăturilor de telemetrie."""
+    return {
+        "events": await store.verify_event_chain(),
+        "telemetry": {"mode": SIGNED_TELEMETRY, **telemetry_auth.stats()},
+        "clips_encrypted": clip_key(EDGE_API_KEY) is not None,
+    }
+
+
+@app.post(
+    "/api/telemetry",
+    response_model=TelemetryOut,
+    response_model_exclude_none=True,
+    dependencies=[Depends(require_signature)],
+)
 async def post_telemetry(request: Request, payload: TelemetryIn) -> TelemetryOut:
     client_host = request.client.host if request.client else None
     hub.record_ap_client(client_host)
     return await hub.process_telemetry(payload)
 
 
-@app.post("/api/vision", response_model=VisionOut)
+@app.post("/api/vision", response_model=VisionOut, dependencies=[Depends(require_signature)])
 async def post_vision(payload: VisionIn) -> VisionOut:
     return await hub.process_vision(payload)
 
@@ -290,6 +363,83 @@ async def post_vision(payload: VisionIn) -> VisionOut:
 @app.post("/api/acknowledge")
 async def post_acknowledge() -> dict[str, Any]:
     return await hub.acknowledge()
+
+
+# =============================================================================
+# Notificări pe telefon (Web Push)
+# =============================================================================
+
+
+def _push_device_id() -> int:
+    if not access.is_device:
+        raise HTTPException(status_code=409, detail="Notificările se pornesc de pe telefonul asociat, nu de pe panou.")
+    return int(access.device["id"])
+
+
+@app.get("/api/push/status")
+async def get_push_status() -> dict[str, Any]:
+    mine = await store.list_push_subscriptions(int(access.device["id"])) if access.is_device else []
+    return {
+        "public_key": hub.push.public_key_b64,
+        "subscribed": bool(mine),
+        "endpoints": [s["endpoint"] for s in mine],
+        "total_subscriptions": hub.push.subscription_count,
+    }
+
+
+@app.post("/api/push/subscribe")
+async def post_push_subscribe(body: PushSubscribeIn) -> dict[str, Any]:
+    device_id = _push_device_id()
+    try:
+        await hub.push.subscribe(device_id, body.endpoint, body.keys.p256dh, body.keys.auth)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await store.insert_event(
+        rule="push_subscribed",
+        severity="info",
+        message=f"Notificări pornite pe {access.device['name']}.",
+        acknowledged=True,
+    )
+    return {"ok": True, "subscribed": True}
+
+
+@app.post("/api/push/unsubscribe")
+async def post_push_unsubscribe(body: PushUnsubscribeIn | None = None) -> dict[str, Any]:
+    removed = await hub.push.unsubscribe(_push_device_id(), body.endpoint if body else None)
+    return {"ok": True, "removed": removed}
+
+
+@app.post("/api/push/test")
+async def post_push_test() -> Any:
+    """Trimite o notificare de probă doar telefonului care o cere."""
+    subs = await store.list_push_subscriptions(_push_device_id())
+    if not subs:
+        raise HTTPException(status_code=409, detail="Acest telefon nu are notificările pornite.")
+    payload = {
+        "title": "EdgeGuard",
+        "body": "Notificările funcționează pe acest telefon.",
+        "tag": "edgeguard-test",
+        "url": "/app/#/securitate",
+    }
+    delivered = 0
+    last_err: str | None = None
+    async with httpx.AsyncClient(timeout=httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=3.0)) as client:
+        for sub in subs:
+            try:
+                result = await hub.push.send_one(client, sub, payload, urgency="normal")
+            except httpx.HTTPError as exc:
+                last_err = f"Fără legătură cu serviciul de notificări ({type(exc).__name__})."
+                continue
+            if result == "gone":
+                await hub.push.unsubscribe(int(sub["device_id"]), str(sub["endpoint"]))
+                last_err = "Abonamentul a expirat; pornește din nou notificările."
+            elif result[0] == "sent":
+                delivered += 1
+            else:
+                last_err = result[1]
+    if not delivered:
+        return JSONResponse(status_code=502, content={"detail": last_err or "Trimitere eșuată."})
+    return {"ok": True, "delivered": delivered}
 
 
 def _security_actor() -> str:
@@ -496,6 +646,53 @@ async def get_vision_frame(after: int | None = Query(default=None, ge=0)) -> Res
     return JSONResponse(
         status_code=503,
         content={"detail": "Cadru cameră indisponibil momentan (vision.py)."},
+    )
+
+
+def _read_clip(path: Any) -> list[tuple[int, bytes]]:
+    """Cadrele unui clip, ca (milisecunde de la început, JPEG), în ordinea redării."""
+    frames: list[tuple[int, bytes]] = []
+    source: Any = path
+    if path.suffix == ".egc":
+        key = clip_key(EDGE_API_KEY)
+        if key is None:
+            raise ValueError("lipsește cheia clipurilor")
+        source = io.BytesIO(decrypt_clip(key, path.name, path.read_bytes()))
+    with zipfile.ZipFile(source) as archive:
+        for entry in sorted(archive.namelist()):
+            parts = entry.removesuffix(".jpg").split("_")
+            if entry.endswith(".jpg") and len(parts) == 3 and parts[2].isdigit():
+                frames.append((int(parts[2]), archive.read(entry)))
+    return frames
+
+
+@app.get("/api/vision/clip")
+async def get_vision_clip(name: str = Query(pattern=CLIP_NAME_PATTERN)) -> Response:
+    """Redă clipul unui incident ca flux MJPEG (`multipart/x-mixed-replace`), în ritmul în care a fost filmat.
+
+    Un simplu `<img src>` îl redă o dată și rămâne pe ultimul cadru."""
+    path = find_clip(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Clipul nu este (încă) disponibil.")
+    try:
+        frames = await asyncio.to_thread(_read_clip, path)
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        logger.warning("Clipul %s nu poate fi citit: %s", name, exc)
+        frames = []
+    if not frames:
+        raise HTTPException(status_code=404, detail="Clipul nu poate fi citit.")
+
+    async def play() -> Any:
+        started = time.monotonic()
+        for offset_ms, jpeg in frames:
+            wait = offset_ms / 1000 - (time.monotonic() - started)
+            if wait > 0:
+                await asyncio.sleep(min(wait, 1.0))
+            yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(jpeg) + jpeg + b"\r\n"
+        yield b"--frame--\r\n"
+
+    return StreamingResponse(
+        play(), media_type="multipart/x-mixed-replace; boundary=frame", headers={"Cache-Control": "no-store"}
     )
 
 
@@ -1126,6 +1323,8 @@ async def patch_device(device_id: int, body: DeviceModeIn) -> dict[str, Any]:
 async def delete_device(device_id: int) -> dict[str, Any]:
     if not await devices.revoke(device_id):
         raise HTTPException(status_code=404, detail="Telefonul nu există.")
+    # Un telefon dezasociat nu mai primește alerte
+    await hub.push.unsubscribe(device_id)
     # Conexiunile live deschise ale telefonului se închid imediat.
     for ws, acc in list(hub.ws_access.items()):
         if acc is not None and (acc.device or {}).get("id") == device_id:

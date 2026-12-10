@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
+from edgeguard.integrity import GENESIS_HASH, event_hash
 from edgeguard.config import (
     BASE_DIR,
     FALLBACK_DB_PATH,
@@ -93,6 +94,25 @@ class SQLiteStore:
                     );
                     """
                 )
+                # Jurnal înlănțuit: fiecare eveniment poartă amprenta lui și a celui dinainte
+                event_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(events)").fetchall()}
+                if "hash" not in event_cols:
+                    cur.execute("ALTER TABLE events ADD COLUMN prev_hash TEXT")
+                    cur.execute("ALTER TABLE events ADD COLUMN hash TEXT")
+                if cur.execute("SELECT 1 FROM events WHERE hash IS NULL LIMIT 1").fetchone():
+                    # Evenimentele scrise înainte de această versiune sunt sigilate acum, o singură dată
+                    prev = GENESIS_HASH
+                    for r in cur.execute(
+                        "SELECT id, timestamp, rule, severity, message, details_json, hash FROM events ORDER BY id"
+                    ).fetchall():
+                        if r["hash"] is None:
+                            sealed = event_hash(
+                                prev, r["id"], r["timestamp"], r["rule"], r["severity"], r["message"], r["details_json"]
+                            )
+                            cur.execute("UPDATE events SET prev_hash = ?, hash = ? WHERE id = ?", (prev, sealed, r["id"]))
+                            prev = sealed
+                        else:
+                            prev = str(r["hash"])
                 cur.execute(
                     """
                     CREATE INDEX IF NOT EXISTS idx_events_id_desc
@@ -256,6 +276,19 @@ class SQLiteStore:
                     );
                     """
                 )
+                # --- Abonamente Web Push ale telefoanelor asociate (un rând pe browser) ---
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS push_subscriptions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        device_id INTEGER NOT NULL,
+                        endpoint TEXT NOT NULL UNIQUE,
+                        p256dh TEXT NOT NULL,
+                        auth TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
                 if "barcode" not in {
                     str(r["name"]) for r in cur.execute("PRAGMA table_info(medications)").fetchall()
                 }:
@@ -305,6 +338,16 @@ class SQLiteStore:
                     (timestamp, rule, severity, message, 1 if acknowledged else 0, details_json),
                 )
                 event_id = int(cur.lastrowid or 0)
+                head = cur.execute("SELECT hash FROM events WHERE id < ? ORDER BY id DESC LIMIT 1", (event_id,)).fetchone()
+                prev_hash = str(head["hash"]) if head and head["hash"] else GENESIS_HASH
+                cur.execute(
+                    "UPDATE events SET prev_hash = ?, hash = ? WHERE id = ?",
+                    (
+                        prev_hash,
+                        event_hash(prev_hash, event_id, timestamp, rule, severity, message, details_json),
+                        event_id,
+                    ),
+                )
                 cur.execute("COMMIT")
             except Exception:
                 cur.execute("ROLLBACK")
@@ -335,6 +378,25 @@ class SQLiteStore:
             acknowledged,
             details,
         )
+
+    def _verify_event_chain_sync(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self._require_conn().execute(
+                "SELECT id, timestamp, rule, severity, message, details_json, prev_hash, hash FROM events ORDER BY id"
+            ).fetchall()
+        prev = GENESIS_HASH
+        for index, r in enumerate(rows):
+            expected = event_hash(
+                prev, r["id"], r["timestamp"], r["rule"], r["severity"], r["message"], r["details_json"]
+            )
+            if r["prev_hash"] != prev or r["hash"] != expected:
+                return {"ok": False, "count": len(rows), "verified": index, "broken_at": int(r["id"]), "head": prev}
+            prev = expected
+        return {"ok": True, "count": len(rows), "verified": len(rows), "broken_at": None, "head": prev}
+
+    async def verify_event_chain(self) -> dict[str, Any]:
+        """Recalculează tot lanțul. `broken_at` = primul eveniment modificat sau de după o ștergere."""
+        return await asyncio.to_thread(self._verify_event_chain_sync)
 
     def _acknowledge_all_events_sync(self) -> int:
         with self._lock:
@@ -1176,3 +1238,66 @@ class SQLiteStore:
             self._execute_write_sync, f"UPDATE devices SET {', '.join(sets)} WHERE id = ?", params
         )
         return count > 0
+
+    # ------------------------------------------------------------ Web Push
+
+    async def upsert_push_subscription(self, device_id: int, endpoint: str, p256dh: str, auth: str) -> None:
+        await asyncio.to_thread(
+            self._execute_write_sync,
+            """
+            INSERT INTO push_subscriptions (device_id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(endpoint) DO UPDATE SET
+                device_id = excluded.device_id, p256dh = excluded.p256dh, auth = excluded.auth
+            """,
+            (device_id, endpoint, p256dh, auth, utc_now_iso()),
+        )
+
+    async def list_push_subscriptions(self, device_id: int | None = None) -> list[dict[str, Any]]:
+        """Doar abonamentele telefoanelor încă asociate."""
+        sql = (
+            "SELECT s.* FROM push_subscriptions s JOIN devices d ON d.id = s.device_id "
+            "WHERE d.revoked = 0"
+        )
+        params: tuple[Any, ...] = ()
+        if device_id is not None:
+            sql += " AND s.device_id = ?"
+            params = (device_id,)
+        rows = await self._query(sql + " ORDER BY s.id ASC", params)
+        return [
+            {
+                "id": int(r["id"]),
+                "device_id": int(r["device_id"]),
+                "endpoint": str(r["endpoint"]),
+                "p256dh": str(r["p256dh"]),
+                "auth": str(r["auth"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    async def count_push_subscriptions(self) -> int:
+        return len(await self.list_push_subscriptions())
+
+    async def delete_push_subscriptions(
+        self, device_id: int | None = None, endpoint: str | None = None
+    ) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if device_id is not None:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        if endpoint is not None:
+            clauses.append("endpoint = ?")
+            params.append(endpoint)
+        if not clauses:
+            return 0
+        _, count = await asyncio.to_thread(
+            self._execute_write_sync,
+            f"DELETE FROM push_subscriptions WHERE {' AND '.join(clauses)}",
+            tuple(params),
+        )
+        return count
+
+    async def clear_push_subscriptions(self) -> int:
+        _, count = await asyncio.to_thread(self._execute_write_sync, "DELETE FROM push_subscriptions")
+        return count

@@ -8,3 +8,5 @@ httpx==0.28.1
 pydantic==2.10.4
 pyserial==3.5
 segno==1.6.1
+# Web Push (RFC 8291 + VAPID): ECDH P-256, HKDF, AES-128-GCM, semnături ES256
+cryptography>=42,<46

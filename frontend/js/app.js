@@ -16,8 +16,9 @@ import settings from './pages/settings.js';
 import cards from './pages/cards.js';
 import senior from './pages/senior.js';
 import camera from './pages/camera.js';
+import security from './pages/security.js';
 
-const PAGES = { acasa: dashboard, casa: floorplan, climat: climate, vreme: weather, alerte: alerts, notite: notes, setari: settings, cartele: cards, medicamente: senior, camera };
+const PAGES = { acasa: dashboard, casa: floorplan, climat: climate, vreme: weather, alerte: alerts, notite: notes, setari: settings, cartele: cards, medicamente: senior, camera, securitate: security };
 // [id, pictogramă, etichetă, nivel minim, doar pe telefon]
 const NAV = [
   ['acasa', 'home', 'Acasă', 'guest'],
@@ -30,7 +31,7 @@ const NAV = [
   ['notite', 'notes', 'Notițe', 'user'],
   ['setari', 'settings', 'Setări', 'admin'],
 ];
-const PAGE_LEVEL = { ...Object.fromEntries(NAV.map(([id, , , lvl]) => [id, lvl])), cartele: 'admin' };
+const PAGE_LEVEL = { ...Object.fromEntries(NAV.map(([id, , , lvl]) => [id, lvl])), cartele: 'admin', securitate: 'guest' };
 // Sub-pagini evidențiate în bara laterală sub pagina părinte
 const NAV_PARENT = { cartele: 'setari' };
 
@@ -77,9 +78,11 @@ function renderSidebar() {
       <button id="sb-osk" title="Tastatură pe ecran">${icon('keyboard')}</button>
     </div>`;
   $('#sb-alarm').addEventListener('click', async () => {
+    // Scutul: confirmă o alarmă obișnuită (gaz etc.); altfel deschide pagina Securitate.
     const a = live.state?.alarm;
-    if (a?.active && can('user')) await guard(api.post('/api/acknowledge'), 'Alarmă confirmată');
-    else location.hash = '#/alerte';
+    const ordinary = (a?.active_rules || []).some((r) => !r.startsWith('security_'));
+    if (a?.active && ordinary && can('user')) await guard(api.post('/api/acknowledge'), 'Alarmă confirmată');
+    else location.hash = '#/securitate';
   });
   $('#sb-avatar').addEventListener('click', openSessionMenu);
   // Paginile blocate deschid fereastra de deblocare în loc să navigheze.
@@ -219,6 +222,7 @@ function updateSidebar(s) {
   const alarmBtn = $('#sb-alarm');
   const lvl = s?.alarm?.active ? s.alarm.level : 'ok';
   alarmBtn.className = lvl === 'critical' ? 'on' : lvl === 'warning' ? 'warn' : 'ok';
+  alarmBtn.title = s?.security?.armed ? 'Securitate: armat' : 'Securitate';
 
   const conn = $('#sb-conn');
   const node = s?.system?.node?.status;
@@ -278,11 +282,14 @@ function handleState(s) {
   // Doar alarmele critice (gaz, SOS) mai apar ca bandă sus; restul se văd doar la clopoțelul Alerte.
   if (a?.active && !a.acknowledged && a.level === 'critical') {
     const rules = (a.active_rules || []).map(ruleLabel).join(', ');
+    // Alarma de securitate nu se „confirmă”: se închide cu cod, din pagina Securitate.
+    const intrusion = (a.active_rules || []).some((r) => r.startsWith('security_'));
     slot.innerHTML = `<div class="alarm-banner">${icon('alert')}
       <div>Alarmă ${a.level === 'critical' ? 'CRITICĂ' : 'activă'}${rules ? ` · ${esc(rules)}` : ''}</div>
-      <button class="btn sm" id="banner-ack">${can('user') ? 'Confirmă' : 'Vezi'}</button></div>`;
+      <button class="btn sm" id="banner-ack">${intrusion ? 'Deschide' : can('user') ? 'Confirmă' : 'Vezi'}</button></div>`;
     $('#banner-ack').onclick = () => {
-      if (can('user')) guard(api.post('/api/acknowledge'), 'Alarmă confirmată');
+      if (intrusion) location.hash = '#/securitate';
+      else if (can('user')) guard(api.post('/api/acknowledge'), 'Alarmă confirmată');
       else location.hash = '#/alerte';
     };
   } else if (s?.home?.meds_alert?.due_now && currentId !== 'medicamente') {

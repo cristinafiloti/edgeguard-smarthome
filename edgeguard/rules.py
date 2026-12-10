@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import os
 import statistics
@@ -26,6 +27,8 @@ from edgeguard.config import (
     RFID_DEBOUNCE_SEC,
     RUNTIME_STATE_PATH,
     SNAPSHOT_ENDPOINT,
+    CLIP_ENDPOINT,
+    CLIP_NAME_PATTERN,
     WATCHDOG_DEMO_SEC,
     WATCHDOG_NORMAL_SEC,
     check_wlan0_isolated,
@@ -35,6 +38,7 @@ from edgeguard.config import (
     utc_now_iso,
 )
 from edgeguard.models import TelemetryIn, TelemetryOut, VisionIn, VisionOut
+from edgeguard.push import PushService
 from edgeguard.security import SecurityController
 from edgeguard.store import SQLiteStore
 from edgeguard import workers as _workers
@@ -69,6 +73,8 @@ class EdgeGuardHub:
 
         # Modul „Securitate casă” (armare, confirmare mișcare, escaladare)
         self.security = SecurityController(self)
+        # Notificări Web Push pe telefoanele asociate (canalul cozii alert_outbox); cheile se încarcă la pornire
+        self.push = PushService(self)
 
         # Încarcă starea runtime persistată peste valorile implicite din profiles.json (fără a modifica profiles.json)
         self._load_runtime_state()
@@ -383,6 +389,22 @@ class EdgeGuardHub:
                     logger.warning("Snapshot service a răspuns HTTP %d", resp.status_code)
         except Exception as exc:
             logger.warning("Apelul non-blocant /snapshot a eșuat: %s", exc)
+        return None
+
+    async def _request_clip(self) -> dict[str, Any] | None:
+        """Cere serviciului de cameră clipul incidentului (ce era în memorie + secundele următoare).
+
+        Întoarce {"name", "ready_in_sec"} sau None dacă serviciul de cameră nu răspunde."""
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(2.0)) as client:
+                resp = await client.post(CLIP_ENDPOINT, json={})
+            data = resp.json() if resp.status_code == 200 else {}
+            name = data.get("name")
+            if isinstance(name, str) and re.fullmatch(CLIP_NAME_PATTERN, name):
+                return {"name": name, "ready_in_sec": max(0.0, min(120.0, float(data.get("ready_in_sec") or 0.0)))}
+            logger.warning("Serviciul de cameră nu a pornit clipul (HTTP %d).", resp.status_code)
+        except Exception as exc:
+            logger.warning("Cererea de clip a eșuat: %s", exc)
         return None
 
     async def _dispatch_alert_side_effects(

@@ -22,6 +22,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+try:
+    from edgeguard.integrity import TelemetrySigner
+except ImportError:
+    TelemetrySigner = None  # type: ignore[assignment,misc]
+
+_SIGNERS: dict[str, Any] = {}
+
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_HEARTBEAT_SEC = 3.0
@@ -96,16 +103,17 @@ def post_json(
     timeout_sec: float = 4.0,
 ) -> tuple[int, dict[str, Any] | str]:
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url=url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-API-Key": api_key,
-        },
-    )
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-API-Key": api_key,
+    }
+    # Semnat ca serviciile reale (HMAC-SHA256 + contor), altfel hub-ul respinge mesajele locale
+    signer = None
+    if TelemetrySigner is not None and api_key:
+        signer = _SIGNERS.setdefault(url, TelemetrySigner(url, api_key, "sim"))
+        headers.update(signer.headers(body))
+    req = urllib.request.Request(url=url, data=body, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -114,6 +122,8 @@ def post_json(
             except json.JSONDecodeError:
                 return resp.status, raw
     except urllib.error.HTTPError as exc:
+        if exc.code == 401 and signer is not None:
+            signer.reset()  # hub repornit: următorul mesaj cere o sesiune nouă
         err_body = exc.read().decode("utf-8", errors="replace")
         try:
             return exc.code, json.loads(err_body)

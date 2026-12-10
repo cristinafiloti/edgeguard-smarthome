@@ -7,6 +7,7 @@ import hmac
 import ipaddress
 import logging
 import os
+import re
 from pathlib import Path
 
 # =============================================================================
@@ -59,6 +60,13 @@ SNAPSHOT_ENDPOINT = os.environ.get("EDGE_SNAPSHOT_URL", "http://127.0.0.1:8001/s
 VISION_LATEST_FRAME_ENDPOINT = os.environ.get(
     "EDGE_VISION_FRAME_URL", "http://127.0.0.1:8001/latest.jpg"
 )
+# Clipurile incidentelor, scrise de vision.py (10 s dinainte + 20 s după prima mișcare)
+CLIP_ENDPOINT = os.environ.get("EDGE_CLIP_URL", "http://127.0.0.1:8001/clip")
+CLIP_DIRS = (
+    SSD_MOUNT_POINT / "clips",
+    Path(os.environ.get("EDGE_FALLBACK_CLIP_DIR", "/var/lib/edge_guard/clips")),
+)
+CLIP_NAME_PATTERN = r"^clip_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}\.(?:zip|egc)$"  # .egc = criptat AES-GCM
 ALLOWED_SNAPSHOT_DIRS = (
     (SSD_MOUNT_POINT / "snapshots").resolve(),
     Path("/var/lib/edge_guard/snapshots").resolve(),
@@ -85,6 +93,7 @@ CONTROL_EXACT_PATHS = frozenset(
         "/api/rfid/add",
         "/api/rfid/delete",
         "/api/vision/frame",
+        "/api/vision/clip",
         "/api/vision/snapshot",
     }
 )
@@ -100,6 +109,7 @@ CONTROL_PREFIX_PATHS: tuple[str, ...] = (
     "/api/device/",
     "/api/sos",
     "/api/security",
+    "/api/push",
     "/app",
 )
 
@@ -138,6 +148,12 @@ OUTBOX_RETRY_BACKOFF_SEC = 30.0
 OUTBOX_MAX_BACKOFF_SEC = 900.0
 
 EDGE_API_KEY = os.environ.get("EDGE_API_KEY", "").strip()
+# Semnătura telemetriei: "local" = obligatorie pentru serviciile de pe Pi (puntea serială, camera);
+# nodul Mega prin Wi-Fi (192.168.4.x) nu poate semna și rămâne doar cu X-API-Key.
+# "require" = obligatorie pentru toți, "optional" = verificată doar dacă există.
+SIGNED_TELEMETRY = os.environ.get("EDGE_SIGNED_TELEMETRY", "local").strip().lower()
+if SIGNED_TELEMETRY not in ("local", "require", "optional"):
+    SIGNED_TELEMETRY = "local"
 
 
 def utc_now_iso() -> str:
@@ -205,6 +221,17 @@ def verify_api_key(provided: str | None) -> bool:
     if not EDGE_API_KEY or not provided:
         return False
     return hmac.compare_digest(provided.encode("utf-8"), EDGE_API_KEY.encode("utf-8"))
+
+
+def find_clip(name: str | None) -> Path | None:
+    """Fișierul unui clip după nume. Numele are formă fixă, deci nu poate ieși din directoarele de clipuri."""
+    if not isinstance(name, str) or not re.fullmatch(CLIP_NAME_PATTERN, name):
+        return None
+    for directory in CLIP_DIRS:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def is_safe_snapshot_path(raw_path: str | None) -> Path | None:

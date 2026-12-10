@@ -1291,3 +1291,28 @@ body.mobile .room-panel { overflow: visible; }
 .theme-sw button { width: 34px; height: 32px; border-radius: 16px; display: grid; place-items: center; color: var(--muted); transition: color .2s, background .2s; }
 .theme-sw button svg { width: 16px; height: 16px; }
 .theme-sw button.active { color: var(--raised-fg); background: var(--raised); box-shadow: inset 0 1px 0.5px rgba(255,255,255,.55), 0 3px 10px rgba(0,0,0,.15); }
+
+/* ------------------------------------------------------------ Securitate casă */
+.sec-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; align-items: start; padding: 6px 4px 12px; }
+.sec-grid .sec-state { display: flex; flex-direction: column; gap: 12px; }
+.sec-top { display: flex; align-items: center; gap: 14px; }
+.sec-orb { width: 54px; height: 54px; flex: none; border-radius: 50%; display: grid; place-items: center; background: rgba(127,127,127,.14); }
+.sec-orb svg { width: 26px; height: 26px; }
+.sec-orb.ok { color: var(--muted); }
+.sec-orb.run { color: var(--green, #8be33c); }
+.sec-orb.warn { color: var(--orange, #ff8a1f); }
+.sec-orb.crit { color: #fff; background: var(--red); animation: pulse 1.6s infinite; }
+.sec-title { font-size: 22px; font-weight: 700; line-height: 1.2; }
+.sec-title.warn { color: var(--orange, #ff8a1f); }
+.sec-title.crit { color: var(--red); }
+.sec-count { text-align: right; flex: none; }
+.sec-count b { display: block; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+.sec-count span { font-size: 11px; color: var(--muted); }
+.sec-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sec-actions .btn.big { flex: 1 1 180px; justify-content: center; }
+.sec-cam { padding: 8px; }
+.sec-cam .cam-box { aspect-ratio: 16 / 9; }
+body.mobile .sec-grid { grid-template-columns: 1fr; }
+#sec-clip { display: flex; flex-direction: column; gap: 10px; }
+#sec-clip.hidden { display: none; }
+#sec-clip .cam-box { aspect-ratio: 16 / 9; flex: none; }

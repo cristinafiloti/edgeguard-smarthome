@@ -28,6 +28,10 @@ class TelemetryOut(BaseModel):
     relay_cmd: str | None = None
 
 
+class TelemetrySessionIn(BaseModel):
+    sender: str = Field(pattern=r"^[a-z0-9_-]{1,24}$")
+
+
 class VisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -90,6 +94,28 @@ class SecurityCodeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     code: str | None = Field(default=None, pattern=r"^\d{4,8}$")
+
+
+class PushKeysIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    p256dh: str = Field(..., min_length=80, max_length=100, pattern=r"^[A-Za-z0-9_-]+=*$")
+    auth: str = Field(..., min_length=20, max_length=30, pattern=r"^[A-Za-z0-9_-]+=*$")
+
+
+class PushSubscribeIn(BaseModel):
+    """Abonamentul întors de `pushManager.subscribe()` în browser (`expirationTime` e ignorat)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    endpoint: str = Field(..., min_length=20, max_length=2000)
+    keys: PushKeysIn
+
+
+class PushUnsubscribeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: str | None = Field(default=None, max_length=2000)
 
 
 class DuressCodeIn(BaseModel):

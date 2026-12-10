@@ -30,6 +30,11 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 try:
+    from edgeguard.integrity import TelemetrySigner
+except ImportError:  # puntea rulează și fără pachetul hub-ului, dar atunci nesemnat
+    TelemetrySigner = None  # type: ignore[assignment,misc]
+
+try:
     import serial  # type: ignore
     from serial import SerialException  # type: ignore
 except ImportError:
@@ -178,6 +183,9 @@ class TelemetryForwarder:
             "Content-Type": "application/json",
             "X-API-Key": api_key,
         }
+        # Fiecare mesaj e semnat (HMAC-SHA256 + contor); hub-ul respinge mesajele modificate sau retrimise
+        self._signer = TelemetrySigner(url, api_key, "bridge") if TelemetrySigner is not None and api_key else None
+        self._last_status: Optional[int] = None
         self._client = None
         if httpx is not None:
             self._client = httpx.Client(
@@ -198,11 +206,24 @@ class TelemetryForwarder:
 
     def post(self, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
         body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        data = self._post_once(payload, body_bytes)
+        if self._last_status == 401 and self._signer is not None:
+            # Hub-ul a repornit și a uitat sesiunea: cerem una nouă și retrimitem același mesaj
+            self._signer.reset()
+            data = self._post_once(payload, body_bytes)
+        return data
+
+    def _post_once(self, payload: dict[str, Any], body_bytes: bytes) -> Optional[dict[str, Any]]:
+        headers = dict(self.headers)
+        if self._signer is not None:
+            headers.update(self._signer.headers(body_bytes))
+        self._last_status = None
         t0 = time.monotonic()
 
         if self._client is not None:
             try:
-                resp = self._client.post(self.url, content=body_bytes, headers=self.headers)
+                resp = self._client.post(self.url, content=body_bytes, headers=headers)
+                self._last_status = resp.status_code
                 rtt_ms = int((time.monotonic() - t0) * 1000)
                 if resp.status_code != 200:
                     logger.warning(
@@ -234,7 +255,7 @@ class TelemetryForwarder:
         req = urllib.request.Request(
             self.url,
             data=body_bytes,
-            headers=self.headers,
+            headers=headers,
             method="POST",
         )
         try:
@@ -258,6 +279,7 @@ class TelemetryForwarder:
                     return data
                 return None
         except urllib.error.HTTPError as exc:
+            self._last_status = exc.code
             logger.warning("HTTPError %d de la %s: %s", exc.code, self.url, exc.reason)
             return None
         except Exception as exc:

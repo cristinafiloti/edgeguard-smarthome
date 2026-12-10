@@ -54,6 +54,7 @@ _GUEST_GET = frozenset(
         "/api/home/weather",
         "/api/home/history",
         "/api/home/events",
+        "/api/home/integrity",
         "/api/access",
         "/api/security",
     }
@@ -76,6 +77,8 @@ _GUEST_ANY = frozenset(
 )
 # Camerele din planul casei (lumină, climat, jaluzele) — comenzi de bază, ca luminile și termostatul
 ROOMS_PREFIX = "/api/home/rooms"
+# Notificările pe telefon: orice telefon asociat se poate abona, indiferent de nivelul sesiunii
+PUSH_PREFIX = "/api/push"
 # Medicamentele: nivel utilizator + verificare suplimentară `meds_scope()` (doar vârstnicul sau adminul)
 MEDS_PREFIX = "/api/meds"
 _USER_PATHS = frozenset(
@@ -85,6 +88,7 @@ _USER_PATHS = frozenset(
         "/api/home/weather/refresh",
         "/api/home/geocode",
         "/api/vision/frame",
+        "/api/vision/clip",
         "/api/security/arm",
         "/api/security/escalate",
     }
@@ -98,6 +102,8 @@ def required_level(method: str, path: str) -> Level:
     if path in _GUEST_ANY or (method == "GET" and path in _GUEST_GET):
         return "guest"
     if path == ROOMS_PREFIX or path.startswith(ROOMS_PREFIX + "/"):
+        return "guest"
+    if path.startswith(PUSH_PREFIX + "/"):
         return "guest"
     if path.startswith(MEDS_PREFIX):
         return "user"

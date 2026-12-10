@@ -2,7 +2,7 @@
 import { api } from '../api.js';
 import { can } from '../access.js';
 import { icon } from '../icons.js';
-import { $, esc, fmtDate, fmtTime, guard, relTime, ruleLabel, segHtml } from '../ui.js';
+import { $, esc, fmtDate, fmtTime, guard, relTime, ruleLabel, segHtml, toast } from '../ui.js';
 
 const FILTERS = [['all', 'Toate'], ['unread', 'Necitite'], ['critical', 'Critice'], ['warning', 'Avertizări'], ['info', 'Info']];
 const SEV_ICON = { critical: 'alert', warning: 'alert', info: 'info' };
@@ -14,7 +14,7 @@ export default {
       <div class="page-head">
         <div><h1>Alerte <em>&amp; notificări</em></h1><div class="sub">Evenimente de la senzori, confort, mementouri și sistem</div></div>
         <div class="grow"></div>
-        <div class="actions"><button class="btn accent" id="a-ack">${icon('check')}Confirmă tot</button></div>
+        <div class="actions"><button class="btn ghost" id="a-verify">${icon('shield')}Verifică jurnalul</button><button class="btn accent" id="a-ack">${icon('check')}Confirmă tot</button></div>
       </div>
       <div class="page-scroll"><div class="stack">
         <div class="grid-2">
@@ -66,6 +66,14 @@ export default {
       renderFilters();
       load();
     });
+    // Jurnalul e înlănțuit criptografic: verificarea arată dacă vreun eveniment a fost modificat sau șters
+    $('#a-verify', root).onclick = async () => {
+      try {
+        const { events: chain } = await api.get('/api/home/integrity');
+        if (chain.ok) toast(`Jurnal intact: ${chain.count} evenimente verificate (amprentă ${chain.head.slice(0, 12)}…)`, 'ok', 6000);
+        else toast(`Jurnal MODIFICAT: lanțul se rupe la evenimentul #${chain.broken_at} (${chain.verified} din ${chain.count} verificate)`, 'critical', 12000);
+      } catch (e) { toast(e.message, 'error'); }
+    };
     $('#a-ack', root).onclick = async () => {
       await guard(api.post('/api/acknowledge'), 'Toate alertele au fost confirmate');
       load();

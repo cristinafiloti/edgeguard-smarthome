@@ -49,6 +49,9 @@ async def hub_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     ip_fwd_file.write_text("0\n", encoding="utf-8")
 
     monkeypatch.setenv("EDGE_API_KEY", TEST_API_KEY)
+    # Testele vechi trimit telemetrie nesemnată; semnătura obligatorie are testele ei (test_integrity.py)
+    if "EDGE_SIGNED_TELEMETRY" not in os.environ:
+        monkeypatch.setenv("EDGE_SIGNED_TELEMETRY", "optional")
     monkeypatch.setenv("EDGE_SSD_MOUNT", str(tmp_path / "unmounted_ssd"))
     monkeypatch.setenv("EDGE_FALLBACK_DB", str(tmp_path / "events.db"))
     monkeypatch.setenv("EDGE_STATE_PATH", str(tmp_path / "runtime_state.json"))
@@ -72,6 +75,11 @@ async def hub_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     monkeypatch.setattr(hub_mod.hub, "active_net_probe_loop", _noop_loop)
     monkeypatch.setattr(hub_mod.hub, "alert_outbox_worker_loop", _noop_loop)
     monkeypatch.setattr(hub_mod.hub, "_request_snapshot_nonblocking", _noop_snapshot)
+
+    async def _noop_clip() -> None:
+        return None
+
+    monkeypatch.setattr(hub_mod.hub, "_request_clip", _noop_clip)
 
     await hub_mod.store.initialize()
     try:

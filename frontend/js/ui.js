@@ -115,6 +115,20 @@ export const RULE_LABELS = {
   policy_changed: 'Notificări',
   manual_snapshot: 'Snapshot',
   acknowledge: 'Confirmare',
+  security_intrusion: 'Mișcare în casa armată',
+  security_escalated: 'Trimis la pază',
+  security_arming: 'Armare',
+  security_armed: 'Armat',
+  security_disarmed: 'Dezarmat',
+  security_motion: 'Mișcare (casă armată)',
+  security_unconfirmed: 'Mișcare neconfirmată',
+  security_resolved: 'Incident închis',
+  security_card: 'Card (casă armată)',
+  security_restored: 'Securitate după repornire',
+  security_duress_used: 'Cod sub constrângere',
+  security_settings: 'Setări securitate',
+  push_subscribed: 'Notificări telefon',
+  telemetry_rejected: 'Date respinse',
 };
 export const ruleLabel = (r) => RULE_LABELS[r] || String(r || '').replace(/_/g, ' ');
 

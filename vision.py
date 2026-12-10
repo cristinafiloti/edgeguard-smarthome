@@ -32,7 +32,10 @@ import queue
 import secrets
 import signal
 import subprocess
+import io
 import threading
+import zipfile
+from collections import deque
 import time
 import urllib.error
 import urllib.request
@@ -42,6 +45,12 @@ from typing import Any
 
 import cv2
 import numpy as np
+
+try:
+    from edgeguard.integrity import TelemetrySigner, clip_key, encrypt_clip
+except ImportError:  # fără pachetul hub-ului: rapoarte nesemnate și clipuri necriptate
+    TelemetrySigner = None  # type: ignore[assignment,misc]
+    clip_key = encrypt_clip = None  # type: ignore[assignment]
 
 try:
     from picamera2 import Picamera2
@@ -120,6 +129,15 @@ FALLBACK_SNAPSHOT_DIR = Path(
     os.environ.get("EDGE_FALLBACK_SNAPSHOT_DIR", "/var/lib/edge_guard/snapshots")
 )
 MAX_SNAPSHOT_FILES = 200
+
+# Clipul incidentului: ultimele secunde stau doar în RAM; pe disc ajung numai când hub-ul cere un clip.
+CLIP_PRE_SEC = max(0.0, min(30.0, float(os.environ.get("EDGE_CLIP_PRE_SEC", "10"))))
+CLIP_POST_SEC = max(1.0, min(60.0, float(os.environ.get("EDGE_CLIP_POST_SEC", "20"))))
+CLIP_FPS = max(1.0, min(10.0, float(os.environ.get("EDGE_CLIP_FPS", "5"))))
+CLIP_JPEG_QUALITY = 60
+MAX_CLIP_FILES = 20
+SSD_CLIP_DIR = SSD_MOUNT_POINT / "clips"
+FALLBACK_CLIP_DIR = Path(os.environ.get("EDGE_FALLBACK_CLIP_DIR", "/var/lib/edge_guard/clips"))
 JPEG_QUALITY = 85
 MAX_HTTP_BODY_BYTES = 8192
 
@@ -294,10 +312,10 @@ def resolve_snapshot_dir() -> Path:
     return FALLBACK_SNAPSHOT_DIR
 
 
-def rotate_snapshots(directory: Path, max_files: int = MAX_SNAPSHOT_FILES) -> None:
-    """Păstrează strict ultimele `max_files` fișiere JPG (șterge cele mai vechi)."""
+def rotate_snapshots(directory: Path, max_files: int = MAX_SNAPSHOT_FILES, suffix: str = ".jpg") -> None:
+    """Păstrează strict ultimele `max_files` fișiere cu extensia dată (șterge cele mai vechi)."""
     try:
-        entries = [p for p in directory.iterdir() if p.is_file() and p.suffix.lower() == ".jpg"]
+        entries = [p for p in directory.iterdir() if p.is_file() and p.suffix.lower() == suffix]
     except OSError as exc:
         logger.warning("Eroare la listarea directorului snapshot %s: %s", directory, exc)
         return
@@ -367,6 +385,128 @@ def save_latest_snapshot(buffer: FrameBuffer) -> tuple[bool, str]:
 
 
 # =============================================================================
+# Clipul incidentului (pre-roll în RAM + câteva secunde după declanșare)
+# =============================================================================
+
+
+def resolve_clip_dir() -> Path:
+    """/mnt/ssd/clips dacă SSD-ul e montat, altfel directorul de rezervă de pe card."""
+    if os.path.ismount(str(SSD_MOUNT_POINT)):
+        try:
+            os.makedirs(SSD_CLIP_DIR, exist_ok=True)
+            return SSD_CLIP_DIR
+        except OSError as exc:
+            logger.warning("Nu s-a putut pregăti %s (%s); fallback pe SD.", SSD_CLIP_DIR, exc)
+    os.makedirs(FALLBACK_CLIP_DIR, exist_ok=True)
+    return FALLBACK_CLIP_DIR
+
+
+class ClipRecorder:
+    """Ține în RAM ultimele `pre_sec` secunde (cadre JPEG, la `fps`) și, la cerere, salvează un clip:
+    ce era în memorie + încă `post_sec` secunde. Clipul e o arhivă ZIP cu cadre `f_<index>_<ms>.jpg`
+    (ms = timpul de la primul cadru) și un `clip.json` cu momentul declanșării."""
+
+    def __init__(
+        self,
+        pre_sec: float = CLIP_PRE_SEC,
+        post_sec: float = CLIP_POST_SEC,
+        fps: float = CLIP_FPS,
+        max_files: int = MAX_CLIP_FILES,
+        key: bytes | None = None,
+    ) -> None:
+        # Cu o cheie, clipul ajunge pe disc doar criptat (AES-256-GCM, fișier .egc)
+        self._key = key
+        self.pre_sec = pre_sec
+        self.post_sec = post_sec
+        self.max_files = max_files
+        self._min_gap = 0.9 / fps
+        self._lock = threading.Lock()
+        self._ring: deque[tuple[float, bytes]] = deque()
+        self._last_add = float("-inf")
+        self._active: dict[str, Any] | None = None
+
+    def add(self, frame: np.ndarray, now_mono: float | None = None) -> None:
+        """Apelat din bucla de captură la fiecare cadru; reține doar cât cere `fps`."""
+        now = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            if now - self._last_add < self._min_gap:
+                return
+            self._last_add = now
+        ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), CLIP_JPEG_QUALITY])
+        if not ok:
+            return
+        item = (now, encoded.tobytes())
+        finished: dict[str, Any] | None = None
+        with self._lock:
+            self._ring.append(item)
+            while self._ring and now - self._ring[0][0] > self.pre_sec:
+                self._ring.popleft()
+            if self._active is not None:
+                self._active["frames"].append(item)
+                if now >= self._active["until"]:
+                    finished, self._active = self._active, None
+        if finished is not None:
+            threading.Thread(target=self._write, args=(finished,), name="clip-writer", daemon=True).start()
+
+    def start(self, now_mono: float | None = None) -> tuple[str, float]:
+        """Pornește un clip (sau întoarce clipul deja în curs). Întoarce (nume, secunde până e gata)."""
+        now = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            if self._active is None:
+                stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
+                self._active = {
+                    "name": f"clip_{stamp}_{secrets.token_hex(3)}.{'egc' if self._key else 'zip'}",
+                    "frames": list(self._ring),
+                    "trigger": now,
+                    "until": now + self.post_sec,
+                    "started_at": utc_now_iso(),
+                }
+            return self._active["name"], max(0.0, self._active["until"] - now)
+
+    def flush(self) -> None:
+        """La oprirea serviciului: salvează ce s-a strâns pentru clipul în curs."""
+        with self._lock:
+            finished, self._active = self._active, None
+        if finished is not None:
+            self._write(finished)
+
+    def _write(self, clip: dict[str, Any]) -> Path | None:
+        frames: list[tuple[float, bytes]] = clip["frames"]
+        if not frames:
+            logger.warning("Clip %s fără cadre; nu se salvează.", clip["name"])
+            return None
+        first = frames[0][0]
+        meta = {
+            "triggered_at": clip["started_at"],
+            "trigger_ms": int(round((clip["trigger"] - first) * 1000)),
+            "duration_ms": int(round((frames[-1][0] - first) * 1000)),
+            "frames": len(frames),
+        }
+        try:
+            # Arhiva se construiește în RAM; JPEG-urile sunt deja comprimate, deci doar le împachetăm
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w", zipfile.ZIP_STORED) as archive:
+                archive.writestr("clip.json", json.dumps(meta))
+                for index, (stamp, jpeg) in enumerate(frames):
+                    archive.writestr(f"f_{index:05d}_{int(round((stamp - first) * 1000)):07d}.jpg", jpeg)
+            data = packed.getvalue()
+            if clip["name"].endswith(".egc"):
+                data = encrypt_clip(self._key, clip["name"], data)
+            with snapshot_io_lock:
+                target_dir = resolve_clip_dir()
+                out_path = target_dir / clip["name"]
+                tmp_path = out_path.with_suffix(".part")
+                tmp_path.write_bytes(data)
+                os.replace(tmp_path, out_path)
+                rotate_snapshots(target_dir, self.max_files, suffix=out_path.suffix)
+        except OSError as exc:
+            logger.warning("Clipul %s nu a putut fi salvat: %s", clip["name"], exc)
+            return None
+        logger.info("Clip salvat: %s (%d cadre, %.1f s)", out_path, len(frames), meta["duration_ms"] / 1000)
+        return out_path
+
+
+# =============================================================================
 # Non-Blocking Hub Poster Thread (Timeout 1.5s, Never Blocks Capture Loop)
 # =============================================================================
 
@@ -377,6 +517,7 @@ class VisionPoster:
         self.api_key = api_key
         self.stop_event = stop_event
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+        self._signer = TelemetrySigner(url, api_key, "vision") if TelemetrySigner is not None and api_key else None
         self._thread = threading.Thread(target=self._worker, name="vision-hub-poster", daemon=True)
 
     def start(self) -> None:
@@ -407,6 +548,8 @@ class VisionPoster:
             }
             if self.api_key:
                 headers["X-API-Key"] = self.api_key
+            if self._signer is not None:
+                headers.update(self._signer.headers(body))
 
             req = urllib.request.Request(
                 url=self.url,
@@ -418,6 +561,8 @@ class VisionPoster:
                 with urllib.request.urlopen(req, timeout=HUB_POST_TIMEOUT_SEC) as resp:
                     _ = resp.read(256)
             except urllib.error.HTTPError as exc:
+                if exc.code == 401 and self._signer is not None:
+                    self._signer.reset()  # hub repornit: următorul raport cere o sesiune nouă
                 logger.warning("POST %s -> HTTP %d", self.url, exc.code)
             except Exception as exc:
                 logger.warning("POST %s eșuat (timeout %.1fs): %s", self.url, HUB_POST_TIMEOUT_SEC, exc)
@@ -495,6 +640,7 @@ class RoiMotionDetector:
 def create_snapshot_handler(
     buffer: FrameBuffer,
     thermal_guard: ThermalGuard | None = None,
+    recorder: ClipRecorder | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     class SnapshotHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -552,7 +698,7 @@ def create_snapshot_handler(
             self._send_json(404, {"ok": False, "error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path != "/snapshot":
+            if self.path not in ("/snapshot", "/clip"):
                 self._send_json(404, {"ok": False, "error": "Not found"})
                 return
 
@@ -567,6 +713,14 @@ def create_snapshot_handler(
                 return
             if content_len > 0:
                 _ = self.rfile.read(content_len)
+
+            if self.path == "/clip":
+                if recorder is None:
+                    self._send_json(503, {"ok": False, "error": "Înregistrarea de clipuri nu este pornită."})
+                    return
+                name, ready_in = recorder.start()
+                self._send_json(200, {"ok": True, "name": name, "ready_in_sec": round(ready_in, 1)})
+                return
 
             ok, result = save_latest_snapshot(buffer)
             if ok:
@@ -595,13 +749,22 @@ def main() -> int:
     frame_buffer = FrameBuffer()
     thermal_guard = ThermalGuard()
     detector = RoiMotionDetector()
+    recorder_key: bytes | None = None
+    if clip_key is not None:
+        try:
+            import cryptography  # noqa: F401
+
+            recorder_key = clip_key(EDGE_API_KEY)
+        except ImportError:
+            logger.warning("Pachetul cryptography lipsește: clipurile se salvează necriptate.")
+    recorder = ClipRecorder(key=recorder_key)
     poster = VisionPoster(HUB_VISION_URL, EDGE_API_KEY, stop_event)
     poster.start()
 
     # Pornește micro-serverul HTTP pe 127.0.0.1:8001 într-un thread dedicat
     http_server = ThreadingHTTPServer(
         (SNAPSHOT_BIND_HOST, SNAPSHOT_BIND_PORT),
-        create_snapshot_handler(frame_buffer, thermal_guard=thermal_guard),
+        create_snapshot_handler(frame_buffer, thermal_guard=thermal_guard, recorder=recorder),
     )
     http_thread = threading.Thread(
         target=http_server.serve_forever,
@@ -660,6 +823,7 @@ def main() -> int:
             frame = picam2.capture_array("main")
             now_iso = utc_now_iso()
             frame_buffer.update(frame, now_iso)
+            recorder.add(frame, loop_start)
 
             # Detecția de mișcare rulează doar la TARGET_FPS, nu la fiecare cadru live.
             if loop_start < next_detect_mono:
@@ -698,6 +862,7 @@ def main() -> int:
         stop_event.set()
         http_server.shutdown()
         http_server.server_close()
+        recorder.flush()
         if picam2 is not None:
             try:
                 picam2.stop()

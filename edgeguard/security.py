@@ -26,6 +26,7 @@ deci un restart al hub-ului cu sistemul armat îl lasă armat.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import hmac
 import secrets
@@ -345,6 +346,7 @@ class SecurityController:
         if self.state in ("armed", "suspect"):
             if self.incident is None:
                 self.incident = self._new_incident("card")
+                self._request_clip()
             elif "card" not in self.incident["sources"]:
                 self.incident["sources"].append("card")
             await self._event(
@@ -365,6 +367,23 @@ class SecurityController:
             "confirmed": False,
             "reason": None,
         }
+
+    def _request_clip(self) -> None:
+        """La deschiderea unui incident: camera salvează ce a văzut chiar înainte și imediat după."""
+        if self.incident is not None:
+            self.hub._spawn_bg_task(self._attach_clip(self.incident["id"]))
+
+    async def _attach_clip(self, incident_id: str) -> None:
+        info = await self.hub._request_clip()
+        if info is None or self.incident is None or self.incident.get("id") != incident_id:
+            return
+        # Fișierul apare abia după ce camera a strâns și secundele de după declanșare
+        ready_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=info["ready_in_sec"] + 2.0)
+        self.incident["clip"] = {
+            "name": info["name"],
+            "ready_at": ready_at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        }
+        await self._commit()
 
     async def _start_entry_delay(self, now_mono: float) -> None:
         delay = self.effective("entry_delay_sec")
@@ -481,6 +500,7 @@ class SecurityController:
             if now < self._cooldown_until_mono:
                 return
             self.incident = self._new_incident(source)
+            self._request_clip()
             self.state = "suspect"
             self._deadline_mono = now + self.effective("confirm_window_sec")
             await self._event(
@@ -575,6 +595,7 @@ class SecurityController:
             return self.snapshot(now)
         if self.incident is None:
             self.incident = self._new_incident()
+            self._request_clip()
         self.incident["reason"] = reason
         self.incident["escalated_at"] = utc_now_iso()
         self.state = "escalated"
