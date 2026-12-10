@@ -222,6 +222,18 @@ async def test_subscribe_send_and_cleanup(mobile_hub: Any) -> None:
         assert payload["body"].startswith("Mișcare confirmată") and payload["tag"] == "security_intrusion"
         assert b"confirmat" not in req.content
 
+        # O alertă veche, rămasă în coadă, nu mai pleacă: ar speria degeaba cu ore întârziere
+        service.requests.clear()
+        stale = {**row, "id": 9, "created_at": "2026-01-01T00:00:00.000Z"}
+        async with service.client() as client:
+            status, err = await h.push.send_outbox_row(client, stale)
+        assert status == "failed" and "expirat" in err and service.requests == []
+        from edgeguard.config import utc_now_iso
+
+        async with service.client() as client:
+            assert (await h.push.send_outbox_row(client, {**row, "created_at": utc_now_iso()}))[0] == "sent"
+        assert len(service.requests) == 2
+
         # Alertele mărunte nu sună telefonul, dar nici nu rămân în coadă
         service.requests.clear()
         async with service.client() as client:

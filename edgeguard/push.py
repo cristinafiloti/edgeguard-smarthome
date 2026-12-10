@@ -16,6 +16,7 @@ prioritățile și așteptarea internetului vin de acolo.
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import os
 import struct
@@ -123,6 +124,11 @@ class PushService:
             self.min_priority = int(os.environ.get("EDGE_PUSH_MIN_PRIORITY", "3").strip() or 3)
         except ValueError:
             self.min_priority = 3
+        # Alertele mai vechi de atât nu se mai trimit (implicit 15 minute)
+        try:
+            self.max_age_sec = float(os.environ.get("EDGE_PUSH_MAX_AGE_SEC", "900").strip() or 900)
+        except ValueError:
+            self.max_age_sec = 900.0
         self.subscription_count = 0
 
     # ------------------------------------------------------------------ chei
@@ -270,7 +276,22 @@ class PushService:
         restul sunt marcate ca rezolvate, ca să nu rămână în coadă."""
         if int(row.get("priority", 1)) < self.min_priority:
             return "sent", None
+        # O alertă veche (rămasă în coadă cât nu exista niciun telefon abonat sau internet) nu mai e
+        # o alertă: trimisă cu întârziere ar speria degeaba. Se închide fără notificare.
+        age = _age_seconds(row.get("created_at"))
+        if age is not None and age > self.max_age_sec:
+            return "failed", "expirată înainte de a putea fi trimisă"
         return await self.broadcast(client, alert_payload(str(row["message"]), row_id=int(row["id"])))
+
+
+def _age_seconds(created_at: Any) -> float | None:
+    try:
+        created = dt.datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - created).total_seconds()
 
 
 def alert_payload(message: str, row_id: int | None = None) -> dict[str, Any]:
