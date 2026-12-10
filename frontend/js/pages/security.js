@@ -1,7 +1,7 @@
 // Securitate casă: stare armat/dezarmat, incidentul în curs cu camera live, „E ok" / „Trimite la pază",
 // și pornirea notificărilor pe telefon.
 import { api } from '../api.js';
-import { can, canCamera, isDevice } from '../access.js';
+import { can, canCamera, isDevice, markArmingHere } from '../access.js';
 import { icon } from '../icons.js';
 import { disablePush, enablePush, PUSH_HELP, pushState, sendTestPush } from '../push.js';
 import { $, confirmModal, esc, fmtTime, guard, openModal, switchHtml, toast } from '../ui.js';
@@ -304,7 +304,9 @@ export default {
       try {
         if (a === 'arm') {
           if (!can('user')) { toast('Armarea cere un utilizator autentificat (card sau PIN).', 'info'); return; }
-          await guard(api.post('/api/security/arm'), 'Armare pornită');
+          // Confirmarea „Casa securizată!” și blocarea panoului vin din access.js (watchArming)
+          markArmingHere();
+          await guard(api.post('/api/security/arm'));
         } else if (a === 'cancel') {
           await guard(api.post('/api/security/disarm'), 'Armare anulată');
         } else if (a === 'resolve') {

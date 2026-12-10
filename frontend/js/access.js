@@ -94,6 +94,65 @@ export async function lockNow() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+// ------------------------------------------------ „Casa securizată!” la armare
+let armingHereAt = 0;
+let lastSecState = null;
+
+/** Apelat de butonul „Armează” de pe acest ecran, ca să știm că armarea a pornit de aici. */
+export function markArmingHere() { armingHereAt = Date.now(); }
+
+/** Urmărește starea sistemului: la trecerea în armare confirmă pe ecran, blochează panoul
+ *  și deschide fereastra de autentificare. Pe telefon doar dacă armarea a pornit de pe el;
+ *  pe panou și când armarea vine de la card, cât timp cineva era autentificat. */
+export function watchArming(s) {
+  const sec = s?.security;
+  if (!sec?.state) return;
+  const prev = lastSecState;
+  lastSecState = sec.state;
+  if (prev !== 'disarmed' || (sec.state !== 'exit_delay' && sec.state !== 'armed')) return;
+  const here = Date.now() - armingHereAt < 15000;
+  armingHereAt = 0;
+  const loggedIn = !!s?.access?.session;
+  if (!here && (isDevice() || !loggedIn)) return;
+  showHouseSecured(sec, loggedIn);
+}
+
+function showHouseSecured(sec, loggedIn) {
+  if (loggedIn) api.post('/api/access/logout').catch(() => {});
+  const secs = sec.state === 'exit_delay' && sec.seconds_remaining != null ? Math.max(1, Math.round(sec.seconds_remaining)) : null;
+  let done = false;
+  let timer = null;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    if (document.querySelector('.secured-orb')) close();
+    openUnlock('user', 'Casa este armată. Autentifică-te pentru acces la panou.');
+    // Fereastra de autentificare nu trebuie să acopere numărătoarea sau alerta unui incident.
+    let unsub = null;
+    let stop = false;
+    unsub = live.subscribe((st) => {
+      const orb = document.querySelector('.rfid-orb');
+      const incident = ['entry_delay', 'owner_alert', 'escalated'].includes(st?.security?.state);
+      if (orb && incident) { $('#modal-root').innerHTML = ''; }
+      if (!orb || incident) { stop = true; unsub?.(); }
+    });
+    if (stop) unsub();
+  };
+  const close = openModal(`
+    <div style="text-align:center;padding:6px 0 2px">
+      <div class="rfid-orb secured-orb">${icon('shield')}</div>
+      <h3 style="margin-top:14px;font-size:19px">Casa securizată!</h3>
+      <div class="small muted" style="margin-top:8px;line-height:1.5">${secs != null
+        ? `Sistemul se armează în ${secs} ${secs === 1 ? 'secundă' : 'secunde'}. Ieși din casă.`
+        : 'Sistemul este armat.'}<br>Panoul a fost blocat.</div>
+    </div>
+    <div class="foot" style="justify-content:center"><button class="btn primary" data-a="ok">OK</button></div>`, (m) => {
+    m.addEventListener('click', (e) => { if (e.target.closest('[data-a="ok"]')) finish(); });
+  });
+  timer = setTimeout(finish, 5000);
+}
+
 /** Ține sesiunea activă cât timp ecranul este folosit (cel mult o dată la 45s). */
 export function initActivityPing(root) {
   let last = 0;

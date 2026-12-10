@@ -4,6 +4,20 @@ import { icon } from './icons.js';
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/** Rescrie conținutul doar când s-a schimbat: starea live vine de ~2 ori pe secundă și altfel
+ *  fiecare mesaj ar reconstrui DOM-ul și ar repicta (cu blur) zone identice. */
+export function setHtml(el, html) {
+  if (el && el._html !== html) {
+    el.innerHTML = html;
+    el._html = html;
+  }
+  return el;
+}
+export function setText(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+  return el;
+}
+
 export function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }

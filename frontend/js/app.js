@@ -1,10 +1,11 @@
 // Punct de intrare: scalare scenă, bară laterală, router pe hash, banner alarmă, notificări live.
 import { api, live } from './api.js';
-import { can, canMeds, currentAccess, initActivityPing, isDevice, LEVEL_NAMES, lockNow, MEDS_LOCKED_MSG, openUnlock } from './access.js';
+import { initDragScroll } from './dragscroll.js';
+import { can, canMeds, currentAccess, initActivityPing, isDevice, LEVEL_NAMES, lockNow, MEDS_LOCKED_MSG, openUnlock, watchArming } from './access.js';
 import { icon } from './icons.js';
 import { osk } from './keyboard.js';
 import { display, homeSettings } from './settings-store.js';
-import { $, confirmModal, esc, guard, openModal, ruleLabel, setTimezone, toast } from './ui.js';
+import { $, confirmModal, esc, guard, openModal, ruleLabel, setHtml, setText, setTimezone, toast } from './ui.js';
 
 import dashboard from './pages/dashboard.js';
 import floorplan from './pages/floorplan.js';
@@ -197,8 +198,8 @@ function updateSidebar(s) {
   const avatar = $('#sb-avatar');
   const label = acc.session?.label || (acc.setup_mode ? 'Configurare' : (acc.level === 'guest' ? 'Dashboard' : LEVEL_NAMES[acc.level]));
   avatar.className = `avatar lvl-${acc.level} ${acc.setup_mode ? 'setup' : ''}`;
-  avatar.innerHTML = acc.session ? esc(label.trim()[0]?.toUpperCase() || '?') : icon(acc.setup_mode ? 'settings' : 'lock');
-  $('#sb-name').textContent = label.length > 11 ? `${label.slice(0, 10)}…` : label;
+  setHtml(avatar, acc.session ? esc(label.trim()[0]?.toUpperCase() || '?') : icon(acc.setup_mode ? 'settings' : 'lock'));
+  setText($('#sb-name'), label.length > 11 ? `${label.slice(0, 10)}…` : label);
   sidebar.querySelectorAll('.nav a').forEach((a) => {
     const ok = can(PAGE_LEVEL[a.dataset.id]);
     a.querySelector('.nav-lock').classList.toggle('hidden', ok);
@@ -208,8 +209,8 @@ function updateSidebar(s) {
   if (MOBILE) {
     const mAvatar = $('#mt-avatar');
     mAvatar.className = avatar.className;
-    mAvatar.innerHTML = avatar.innerHTML;
-    $('#mt-room').textContent = acc.session ? `· ${acc.session.label}` : '· neconectat';
+    setHtml(mAvatar, avatar.innerHTML);
+    setText($('#mt-room'), acc.session ? `· ${acc.session.label}` : '· neconectat');
     $('#mt-alarm').className = `mtop-btn ${s?.alarm?.active ? (s.alarm.level === 'critical' ? 'on' : 'warn') : 'ok'}`;
   }
 
@@ -275,6 +276,7 @@ function handleState(s) {
   if (s?.home?.timezone) setTimezone(s.home.timezone);
   display.updateSun(s);
   updateSidebar(s);
+  watchArming(s);
 
   // Vârstnicul care intră cu PIN-ul lui ajunge direct la medicamentele lui.
   const sess = s?.access?.session;
@@ -297,9 +299,9 @@ function handleState(s) {
     const rules = (a.active_rules || []).map(ruleLabel).join(', ');
     // Alarma de securitate nu se „confirmă”: se închide cu cod, din pagina Securitate.
     const intrusion = (a.active_rules || []).some((r) => r.startsWith('security_'));
-    slot.innerHTML = `<div class="alarm-banner">${icon('alert')}
+    setHtml(slot, `<div class="alarm-banner">${icon('alert')}
       <div>Alarmă ${a.level === 'critical' ? 'CRITICĂ' : 'activă'}${rules ? ` · ${esc(rules)}` : ''}</div>
-      <button class="btn sm" id="banner-ack">${intrusion ? 'Deschide' : can('user') ? 'Confirmă' : 'Vezi'}</button></div>`;
+      <button class="btn sm" id="banner-ack">${intrusion ? 'Deschide' : can('user') ? 'Confirmă' : 'Vezi'}</button></div>`);
     $('#banner-ack').onclick = () => {
       if (intrusion) location.hash = '#/securitate';
       else if (can('user')) guard(api.post('/api/acknowledge'), 'Alarmă confirmată');
@@ -308,24 +310,24 @@ function handleState(s) {
   } else if (counting && currentId !== 'securitate') {
     const entry = sec.state === 'entry_delay';
     if (slot.dataset.kind !== sec.state) {
-      slot.innerHTML = `<button class="setup-banner sec-banner ${entry ? 'entry' : ''}" id="sec-banner">${icon(entry ? 'alert' : 'shield')}
-        <span>${entry ? 'Casă armată — introdu codul în' : 'Se armează — ieși din casă în'} <b id="sec-banner-count"></b></span></button>`;
+      setHtml(slot, `<button class="setup-banner sec-banner ${entry ? 'entry' : ''}" id="sec-banner">${icon(entry ? 'alert' : 'shield')}
+        <span>${entry ? 'Casă armată — introdu codul în' : 'Se armează — ieși din casă în'} <b id="sec-banner-count"></b></span></button>`);
       $('#sec-banner').onclick = () => { location.hash = '#/securitate'; };
     }
     tickSecBanner();
   } else if (s?.home?.meds_alert?.due_now && currentId !== 'medicamente') {
     // Memento pe ecranul comun, fără numele medicamentelor.
     const ma = s.home.meds_alert;
-    slot.innerHTML = `<button class="setup-banner meds-banner" id="meds-banner">${icon('pill')}E ora medicamentelor${ma.persons?.length ? ` pentru ${esc(ma.persons.join(', '))}` : ''} · ${canMeds() ? 'deschide' : 'intră cu PIN-ul'}</button>`;
+    setHtml(slot, `<button class="setup-banner meds-banner" id="meds-banner">${icon('pill')}E ora medicamentelor${ma.persons?.length ? ` pentru ${esc(ma.persons.join(', '))}` : ''} · ${canMeds() ? 'deschide' : 'intră cu PIN-ul'}</button>`);
     $('#meds-banner').onclick = () => {
       if (canMeds()) location.hash = '#/medicamente';
       else openUnlock('user', MEDS_LOCKED_MSG);
     };
   } else if (s?.access?.setup_mode) {
-    slot.innerHTML = `<button class="setup-banner" id="setup-banner">${icon('fingerprint')}Mod configurare: înrolează o cartelă de administrator pentru a activa blocarea</button>`;
+    setHtml(slot, `<button class="setup-banner" id="setup-banner">${icon('fingerprint')}Mod configurare: înrolează o cartelă de administrator pentru a activa blocarea</button>`);
     $('#setup-banner').onclick = () => { location.hash = '#/setari'; };
   } else {
-    slot.innerHTML = '';
+    setHtml(slot, '');
   }
 
   slot.dataset.kind = counting && $('#sec-banner') ? sec.state : '';
@@ -348,7 +350,7 @@ function handleState(s) {
         pill.className = 'cam-viewers';
         stage.appendChild(pill);
       }
-      pill.innerHTML = `${icon('eye')}<span>Camera e privită de pe: ${esc(viewers.join(', '))}</span>`;
+      setHtml(pill, `${icon('eye')}<span>Camera e privită de pe: ${esc(viewers.join(', '))}</span>`);
     } else pill?.remove();
   }
 
@@ -378,6 +380,7 @@ if (REMOTE) {
 if (MOBILE) osk.enabled = false;
 renderSidebar();
 initActivityPing(stage);
+initDragScroll(stage);
 osk.init($('#osk'), stage);
 homeSettings.load().catch(() => {});
 live.subscribe(handleState);

@@ -21,13 +21,18 @@
   --tint: 255, 255, 255;        /* nuanța suprafețelor subtile: rgba(var(--tint), α) */
   --raised: linear-gradient(160deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.1)); /* „bula" elementului activ */
   --raised-fg: #fff;
-  --pill-fill: linear-gradient(160deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05));
-  --pill-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.4), inset 0 -1px 0.5px rgba(255, 255, 255, 0.06);
-  --glass-solid: linear-gradient(150deg, rgba(52, 52, 84, 0.94) 0%, rgba(32, 30, 58, 0.94) 100%);
-  --modal-bg: linear-gradient(150deg, rgba(64, 62, 104, 0.8), rgba(30, 28, 56, 0.88));
-  --toast-bg: linear-gradient(150deg, rgba(64, 62, 104, 0.84), rgba(30, 28, 56, 0.92));
-  --backdrop: rgba(6, 6, 18, 0.7);
-  --osk-bg: rgba(20, 20, 40, 0.97);
+  --pill-fill: linear-gradient(170deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.09));
+  --pill-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.55), inset 0 -1px 0.5px rgba(255, 255, 255, 0.1), 0 2px 6px rgba(0, 2, 20, 0.18);
+  --glass-solid: 
+    radial-gradient(130% 70% at 20% -18%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 42%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(118deg, rgba(255, 255, 255, 0) 58%, rgba(255, 255, 255, 0.07) 82%, rgba(255, 255, 255, 0.02) 100%),
+    linear-gradient(180deg, rgba(124, 150, 255, 0.11), rgba(64, 84, 200, 0.06));
+  --modal-bg: linear-gradient(150deg, rgba(48, 56, 104, 0.8), rgba(20, 22, 52, 0.88));
+  --toast-bg: linear-gradient(150deg, rgba(48, 56, 104, 0.84), rgba(20, 22, 52, 0.92));
+  --bar-bg: linear-gradient(150deg, rgba(34, 42, 92, 0.8) 0%, rgba(16, 18, 48, 0.84) 100%); /* barele fixe de pe telefon */
+  --modal-solid: linear-gradient(150deg, rgba(40, 48, 98, 0.95), rgba(18, 20, 50, 0.96)); /* ferestre fără blur */
+  --backdrop: rgba(4, 6, 18, 0.7);
+  --osk-bg: rgba(14, 16, 36, 0.97);
   --note-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.05));
   --unread-bg: rgba(255, 255, 255, 0.14);
   --range-track: rgba(255, 255, 255, 0.14);
@@ -38,25 +43,32 @@
   --ok-fg: #7be3a9;
   --run-fg: #7cf0e3;
   --warn-fg: var(--orange-2);
-  --page-bg: #0b0b1c;
+  --page-bg: #070917;
   /* Noapte: albastru închis → mov închis, cu lumini difuze reci */
   --stage-bg:
-    radial-gradient(42% 50% at 10% 6%, rgba(64, 110, 255, 0.42) 0%, rgba(64, 110, 255, 0) 70%),
-    radial-gradient(36% 44% at 94% 14%, rgba(160, 90, 255, 0.4) 0%, rgba(160, 90, 255, 0) 70%),
-    radial-gradient(44% 52% at 80% 96%, rgba(120, 60, 220, 0.42) 0%, rgba(120, 60, 220, 0) 72%),
-    radial-gradient(36% 42% at 22% 98%, rgba(40, 150, 230, 0.26) 0%, rgba(40, 150, 230, 0) 70%),
-    radial-gradient(60% 60% at 52% 46%, rgba(70, 60, 150, 0.4) 0%, rgba(70, 60, 150, 0) 75%),
-    linear-gradient(160deg, #121a3e 0%, #161540 48%, #22114a 100%);
+    radial-gradient(42% 50% at 10% 6%, rgba(56, 104, 255, 0.36) 0%, rgba(56, 104, 255, 0) 70%),
+    radial-gradient(36% 44% at 94% 14%, rgba(128, 92, 255, 0.3) 0%, rgba(128, 92, 255, 0) 70%),
+    radial-gradient(44% 52% at 80% 96%, rgba(96, 64, 220, 0.32) 0%, rgba(96, 64, 220, 0) 72%),
+    radial-gradient(36% 42% at 22% 98%, rgba(36, 140, 230, 0.24) 0%, rgba(36, 140, 230, 0) 70%),
+    radial-gradient(60% 60% at 52% 46%, rgba(48, 58, 150, 0.3) 0%, rgba(48, 58, 150, 0) 75%),
+    linear-gradient(160deg, #0b1332 0%, #0e1338 48%, #17103f 100%);
 
   /* Liquid glass: umplutură translucidă, blur pe fundal, ramă de lumină și umbră moale */
-  --glass-fill: linear-gradient(150deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.05) 42%, rgba(255, 255, 255, 0.08) 100%);
-  --glass-blur: blur(22px) saturate(165%);
+  --glass-fill: 
+    radial-gradient(130% 70% at 20% -18%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 42%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(118deg, rgba(255, 255, 255, 0) 58%, rgba(255, 255, 255, 0.07) 82%, rgba(255, 255, 255, 0.02) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.015));
+  --glass-blur: blur(26px) saturate(195%);
   --glass-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
-    inset 0 -1px 0.5px rgba(255, 255, 255, 0.08),
-    inset 0 0 22px rgba(255, 255, 255, 0.035),
-    0 12px 32px rgba(0, 0, 0, 0.28);
-  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0.08) 28%, rgba(255, 255, 255, 0) 55%, rgba(255, 255, 255, 0.12) 80%, rgba(255, 255, 255, 0.35) 100%);
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.62),            /* muchia de sus, luminată */
+    inset 1.5px 0 1px rgba(255, 255, 255, 0.14),
+    inset 0 -1.5px 1px rgba(255, 255, 255, 0.16),           /* lumina care iese pe muchia de jos */
+    inset -1px 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 -22px 30px -22px rgba(150, 180, 255, 0.16),     /* grosimea sticlei */
+    inset 0 0 26px rgba(255, 255, 255, 0.04),
+    0 16px 38px rgba(0, 2, 20, 0.38),
+    0 3px 8px rgba(0, 2, 20, 0.22);
+  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.22) 22%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.18) 78%, rgba(255, 255, 255, 0.55) 100%);
 
   --orange: #ff8a1f;
   --orange-2: #ffb347;
@@ -97,16 +109,26 @@
   --raised-fg: #26221d;
   --pill-fill: linear-gradient(160deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.4));
   --pill-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.95), 0 1px 3px rgba(90, 70, 40, 0.08);
-  --glass-fill: linear-gradient(150deg, rgba(255, 255, 255, 0.66) 0%, rgba(255, 255, 255, 0.4) 45%, rgba(255, 255, 255, 0.52) 100%);
+  --glass-fill: 
+    radial-gradient(130% 70% at 20% -18%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0.3) 42%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(118deg, rgba(255, 255, 255, 0) 58%, rgba(255, 255, 255, 0.35) 82%, rgba(255, 255, 255, 0.1) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.16));
   --glass-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.95),
-    inset 0 -1px 0.5px rgba(255, 255, 255, 0.4),
-    0 10px 28px rgba(90, 70, 40, 0.13),
-    0 1px 2px rgba(90, 70, 40, 0.06);
-  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.4) 30%, rgba(255, 255, 255, 0.1) 60%, rgba(255, 255, 255, 0.7) 100%);
-  --glass-solid: linear-gradient(150deg, rgba(255, 255, 255, 0.95) 0%, rgba(246, 243, 237, 0.95) 100%);
+    inset 0 1.5px 1px rgba(255, 255, 255, 1),
+    inset 1.5px 0 1px rgba(255, 255, 255, 0.6),
+    inset 0 -1.5px 1px rgba(255, 255, 255, 0.55),
+    inset 0 -22px 30px -22px rgba(255, 255, 255, 0.45),
+    0 14px 34px rgba(90, 70, 40, 0.16),
+    0 2px 5px rgba(90, 70, 40, 0.08);
+  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.55) 26%, rgba(255, 255, 255, 0.15) 55%, rgba(255, 255, 255, 0.5) 80%, rgba(255, 255, 255, 0.9) 100%);
+  --glass-solid: 
+    radial-gradient(130% 70% at 20% -18%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0.3) 42%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(118deg, rgba(255, 255, 255, 0) 58%, rgba(255, 255, 255, 0.35) 82%, rgba(255, 255, 255, 0.1) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.22));
   --modal-bg: linear-gradient(150deg, rgba(255, 255, 255, 0.88), rgba(244, 240, 233, 0.92));
   --toast-bg: linear-gradient(150deg, rgba(255, 255, 255, 0.9), rgba(244, 240, 233, 0.94));
+  --bar-bg: linear-gradient(150deg, rgba(255, 255, 255, 0.86) 0%, rgba(246, 243, 237, 0.88) 100%);
+  --modal-solid: linear-gradient(150deg, rgba(255, 255, 255, 0.96), rgba(244, 240, 233, 0.97));
   --backdrop: rgba(60, 50, 36, 0.35);
   --osk-bg: rgba(236, 232, 225, 0.97);
   --note-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.55));
@@ -259,6 +281,11 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   padding-bottom: 4px;
 }
 .page-scroll::-webkit-scrollbar { display: none; }
+/* Zonele derulabile primesc strat propriu pe placa video: la derulare stratul doar se mută,
+   fără să fie redesenate cardurile (umbre, reflexii) la fiecare cadru. */
+.page-scroll, .room-panel, .sr-list, .sr-hist-list, .home-pager { will-change: scroll-position; }
+/* Fiecare ecran al paginii principale e un strat separat: la glisare se mută, nu se redesenează. */
+.home-screen { will-change: transform; contain: layout style; }
 .page-head {
   display: flex; align-items: center; gap: 12px;
   padding: 4px 4px 0 6px;
@@ -303,12 +330,15 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   background: var(--pill-fill);
   box-shadow: var(--pill-shadow);
 }
-/* Efecte reduse (setare pentru RPi): fără blur, sticlă mată opacă — mult mai ieftin pentru GPU */
+/* Efecte reduse (setare pentru RPi): fără blur — mult mai ieftin pentru GPU. Cardurile rămân sticlă
+   translucidă (fundalul e un gradient moale, se vede bine și neestompat); ferestrele și mesajele,
+   care stau peste conținut, primesc un fond aproape opac ca să rămână lizibile. */
 .stage.lowfx .glass, .stage.lowfx .card, .stage.lowfx .sidebar, .stage.lowfx .modal, .stage.lowfx .toast {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--glass-solid);
 }
+.stage.lowfx .modal, .stage.lowfx .toast { background: var(--modal-solid); }
 .card.inset { background: var(--inset); backdrop-filter: none; }
 .card-2 { background: var(--card-2); border-radius: var(--radius); }
 .card h2, .card-title, .dash h2, .page h2 {
@@ -1037,6 +1067,11 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   animation: orb 1.8s ease-in-out infinite;
 }
 .rfid-orb svg { width: 40px; height: 40px; }
+.rfid-orb.secured-orb {
+  background: radial-gradient(circle at 35% 30%, #5cc8ff, #1a7dff 70%);
+  box-shadow: 0 0 0 10px rgba(35,150,255,.14), 0 0 0 22px rgba(35,150,255,.06), 0 10px 30px rgba(30,120,255,.45);
+  animation: none;
+}
 @keyframes orb { 0%,100% { box-shadow: 0 0 0 8px rgba(255,138,31,.14), 0 0 0 18px rgba(255,138,31,.06), 0 10px 30px rgba(255,110,30,.45); } 50% { box-shadow: 0 0 0 14px rgba(255,138,31,.1), 0 0 0 28px rgba(255,138,31,.04), 0 10px 30px rgba(255,110,30,.45); } }
 .pin-box { display: flex; flex-direction: column; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
 .pin-dots { height: 22px; font-size: 22px; letter-spacing: 6px; display: grid; place-items: center; }
@@ -1191,7 +1226,7 @@ body.mobile .mtop {
   position: fixed; left: 0; right: 0; top: 0; z-index: 30;
   display: flex; align-items: center; gap: 8px;
   padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
-  background: var(--glass-solid); backdrop-filter: blur(10px);
+  background: var(--bar-bg); backdrop-filter: blur(14px) saturate(160%);
   border-bottom: 1px solid var(--line);
 }
 .mtop-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
@@ -1209,7 +1244,7 @@ body.mobile .sidebar {
   width: auto; height: auto; flex-direction: row;
   padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
   border-radius: 0; border-top: 1px solid var(--line);
-  background: var(--glass-solid); backdrop-filter: blur(10px);
+  background: var(--bar-bg); backdrop-filter: blur(14px) saturate(160%);
 }
 body.mobile .sidebar > .avatar, body.mobile .avatar-name, body.mobile .side-pill, body.mobile .nav-spacer { display: none; }
 body.mobile .nav { flex-direction: row; justify-content: space-around; overflow-x: auto; scrollbar-width: none; }
