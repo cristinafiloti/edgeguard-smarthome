@@ -550,10 +550,10 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 .big-temp small { font-size: 20px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 
 /* Cameră live */
-.w-cam { grid-area: cam; padding: 0; color: #fff; }
+.w-cam { grid-area: cam; padding: 0; color: #fff; cursor: pointer; }
 .w-cam .room-art, .w-cam img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .w-cam img { object-fit: cover; opacity: 0; transition: opacity .5s; }
-.w-cam .room-photo { background: url(../img/living.jpg) center 42% / cover no-repeat; }
+.w-cam .room-photo { background: url(../img/camera-de-zi.jpg) center / cover no-repeat; }
 .w-cam img.ready { opacity: 1; }
 .w-cam .shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.25) 0%, rgba(0,0,0,0) 35%, rgba(0,0,0,0) 55%, rgba(8,8,12,.78) 100%); }
 .w-cam .cam-top { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; align-items: center; justify-content: space-between; z-index: 2; }
@@ -567,12 +567,14 @@ input, textarea { user-select: text; -webkit-user-select: text; }
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   box-shadow: inset 0 1px 0.5px rgba(255,255,255,.35);
 }
+/* Peste imaginea live (se schimbă de ~10 ori pe secundă) eticheta nu mai are blur: ar fi recalculat la fiecare cadru. */
+.w-cam .live-chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(20, 20, 26, .55); }
 .live-chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .live-chip.on i { background: var(--red); box-shadow: 0 0 8px var(--red); animation: pulse 1.6s infinite; }
 .w-cam .cam-bottom { position: absolute; left: 14px; right: 12px; bottom: 12px; display: flex; align-items: flex-end; gap: 10px; z-index: 2; }
 .w-cam .cam-bottom .t { font-size: 16px; font-weight: 600; }
 .w-cam .cam-bottom .d { font-size: 11.5px; color: rgba(255,255,255,.72); margin-top: 2px; }
-.w-cam .cam-bottom .round-btn { color: #fff; margin-left: auto; background: rgba(255,255,255,.18); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: inset 0 1px 0.5px rgba(255,255,255,.45); }
+.w-cam .cam-bottom .round-btn { color: #fff; margin-left: auto; background: rgba(40,42,54,.55); box-shadow: inset 0 1px 0.5px rgba(255,255,255,.45); }
 
 /* Termostat */
 .w-thermo { grid-area: thermo; align-items: stretch; }
@@ -714,9 +716,6 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 .vac-info .progress i { background: linear-gradient(90deg, #27d7c7, #3a7bff); }
 .vac-info .pm { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 6px; }
 .vac-foot { display: flex; align-items: center; gap: 8px; }
-.vac-modes { display: inline-flex; gap: 2px; padding: 3px; border-radius: 18px; background: rgba(var(--tint),.08); }
-.vac-modes button { height: 30px; padding: 0 10px; border-radius: 15px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
-.vac-modes button.active { color: var(--raised-fg); background: var(--raised); box-shadow: inset 0 1px 0.5px rgba(255,255,255,.5); }
 .vac-foot .grow { flex: 1; }
 .vac-go { color: #fff; background: linear-gradient(135deg, #3ee0c0, #1f9bff); box-shadow: inset 0 1px 0.5px rgba(255,255,255,.55), 0 6px 16px rgba(31,155,255,.4); }
 .vac-dock { background: rgba(var(--tint),.14); box-shadow: inset 0 1px 0.5px rgba(255,255,255,.4); }
@@ -1173,6 +1172,8 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 .cam-msg { position: absolute; inset: auto 12px 12px 12px; padding: 10px 12px; border-radius: 12px; background: rgba(0,0,0,.7); font-size: 12px; text-align: center; }
 .cam-meta { padding: 0 6px; min-height: 16px; }
 .cam-box:fullscreen { border-radius: 0; }
+/* Fereastra cu imaginea live, deschisă din cardul camerei de pe pagina principală */
+.cam-box.cam-pop { flex: none; min-height: 0; aspect-ratio: 16 / 9; border-radius: var(--radius); }
 
 /* Indicator pe panoul din casă: camera e privită de pe un telefon */
 .cam-viewers {
@@ -1270,6 +1271,7 @@ body.mobile .sr-list { overflow: visible; }
 body.mobile .wx-days .wd { grid-template-columns: 56px 30px 1fr 48px; }
 body.mobile .wx-days .wd > :nth-child(5) { display: none; }
 body.mobile .cam-box { flex: none; aspect-ratio: 4 / 3; min-height: 0; }
+body.mobile .cam-box.cam-pop { aspect-ratio: 16 / 9; max-height: calc(100dvh - 170px); }
 body.mobile .modal-backdrop { position: fixed; padding: calc(16px + env(safe-area-inset-top)) 10px 10px; }
 body.mobile .modal { width: 100%; max-height: calc(100dvh - 40px); }
 body.mobile .modal.wide { width: 100%; }

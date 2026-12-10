@@ -3,8 +3,6 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { esc, guard, relTime } from './ui.js';
 
-export const VAC_MODES = [['eco', 'Eco'], ['standard', 'Normal'], ['turbo', 'Turbo']];
-
 const batteryColor = (b) => (b < 20 ? '#ff4d5e' : b < 50 ? '#ffb347' : '#34c77b');
 
 /** Robotul văzut de sus, cu inel de baterie în jur. */
@@ -76,7 +74,6 @@ export function vacuumWidgetHtml(v, roomName) {
       </div>
     </div>
     <div class="vac-foot">
-      <div class="vac-modes">${VAC_MODES.map(([m, l]) => `<button data-vac-mode="${m}" class="${v.mode === m ? 'active' : ''}">${l}</button>`).join('')}</div>
       <span class="grow"></span>
       ${v.status !== 'docked' ? `<button class="round-btn vac-dock" data-vac="dock" title="Trimite la stație">${icon('home')}</button>` : ''}
       <button class="round-btn vac-go" data-vac="toggle" title="${v.status === 'cleaning' ? 'Pauză' : 'Pornește'}">${icon(playIc)}</button>
@@ -88,16 +85,11 @@ export function vacuumCommand(body, okMsg) {
   return guard(api.post('/api/home/vacuum', body), okMsg).catch(() => null);
 }
 
-/** Delegare de click pentru butoanele [data-vac] / [data-vac-mode] dintr-un container. */
+/** Delegare de click pentru butoanele [data-vac] dintr-un container. */
 export function bindVacuum(host, getVac) {
   host.addEventListener('click', (e) => {
     const v = getVac();
     if (!v) return;
-    const mode = e.target.closest('[data-vac-mode]')?.dataset.vacMode;
-    if (mode) {
-      if (mode !== v.mode) vacuumCommand({ action: 'mode', mode });
-      return;
-    }
     const a = e.target.closest('[data-vac]')?.dataset.vac;
     if (!a) return;
     if (a === 'dock') vacuumCommand({ action: 'dock' }, 'Robotul se întoarce la stație');

@@ -1,10 +1,11 @@
 // Pagina principală — două ecrane cu glisare (Acasă · Climat & senzori), widget-uri „liquid glass".
 import { api } from '../api.js';
-import { can, currentAccess, lockNow, openUnlock } from '../access.js';
+import { can, currentAccess, isDevice, lockNow, openUnlock } from '../access.js';
+import { startCamFeed } from '../camfeed.js';
 import { icon, wxIcon } from '../icons.js';
 import {
   $, barChartSvg, bindDial, clamp, debounce, dialSvg, dueLabel, esc, fmt0, fmt1, fmtDate, fmtDuration,
-  guard, isNum, localParts, selectHtml, switchHtml, toast,
+  guard, isNum, localParts, openModal, selectHtml, switchHtml, toast,
 } from '../ui.js';
 import { bindVacuum, vacuumWidgetHtml } from '../vacuum.js';
 import { display } from '../settings-store.js';
@@ -21,6 +22,53 @@ const SCREENS = [['s1', 'home', 'Acasă'], ['s2', 'thermo', 'Climat & senzori']]
 const THEME_OPTS = [['day', 'sun', 'Zi'], ['auto', 'themeAuto', 'Automat (zi între răsărit și apus)'], ['night', 'moon', 'Noapte']];
 // Ecranul vizibil se păstrează cât timp panoul rămâne deschis (navigare dus-întors).
 let lastScreen = 0;
+
+let camPopClosedAt = 0;
+
+/** Fereastra cu imaginea live, mare, deschisă din cardul camerei. */
+function openCamPopup(title, navigate) {
+  openModal(`
+    <h3>${esc(title)} · live</h3>
+    <div class="cam-box cam-pop" id="d-cam-pop">
+      <img alt="Imagine live de la camera din casă" />
+      <div class="live" id="d-cam-pop-live"><i></i><span>Se conectează…</span></div>
+      <div class="cam-msg hidden" id="d-cam-pop-msg">Camera nu răspunde. Reîncerc…</div>
+    </div>
+    <div class="foot">
+      <button class="btn ghost left" data-a="page">Pagina Camera</button>
+      <button class="btn primary" data-a="close">Închide</button>
+    </div>`, (m, close) => {
+    m.classList.add('wide');
+    m.parentElement.addEventListener('pointerdown', (e) => { if (e.target === m.parentElement) camPopClosedAt = performance.now(); }, true);
+    const chip = $('#d-cam-pop-live', m);
+    const msg = $('#d-cam-pop-msg', m);
+    let last = '';
+    // Dacă fereastra e închisă prin atingere în afara ei, fluxul se oprește singur (imaginea dispare din pagină).
+    const stop = startCamFeed($('img', m), {
+      onState: (st, fps) => {
+        // Panoul s-a blocat cât fereastra era deschisă: imaginea nu rămâne pe ecran.
+        if (st === 'blocked') {
+          stop();
+          if (m.isConnected) { close(); toast('Camera live s-a închis: panoul este blocat.'); }
+          return;
+        }
+        if (st === 'live' && fps != null) chip.lastElementChild.textContent = `LIVE · ${fps.toFixed(1)} cadre/s`;
+        if (st === last) return;
+        last = st;
+        chip.classList.toggle('on', st === 'live');
+        chip.lastElementChild.textContent = st === 'live' ? 'LIVE' : 'Cameră offline';
+        msg.classList.toggle('hidden', st === 'live');
+      },
+    });
+    m.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (!a) return;
+      stop();
+      close();
+      if (a === 'page') navigate('#/camera');
+    });
+  });
+}
 
 function greeting(hh) {
   if (hh >= 5 && hh < 12) return 'Bună dimineața';
@@ -68,7 +116,7 @@ export default {
               <span id="d-presence"></span>
             </div>
             <div class="cam-bottom">
-              <div><div class="t" id="d-room">Camera de zi</div><div class="d">Cameră live · totul local, fără cloud</div></div>
+              <div><div class="t" id="d-room">Camera de zi</div><div class="d">Cameră live · atinge pentru imagine mare</div></div>
               <button class="round-btn" id="d-go" title="Planul casei">${icon('arrowRight')}</button>
             </div>
           </div>
@@ -133,7 +181,6 @@ export default {
     let dialTarget = null;
     let dialDragging = false;
     const busy = new Set();
-    let lastCanUser = null;
     const timers = [];
     const go = (hash, level = 'user') => (can(level) ? navigate(hash) : openUnlock(level));
     const roomName = (id) => state?.home?.rooms?.items?.find((r) => r.id === id)?.name || id || '—';
@@ -187,28 +234,41 @@ export default {
     // ----------------------------------------------------------- cameră live
     const cam = $('#d-cam', root);
     const live = $('#d-live', root);
-    let camOk = false;
-    cam.onload = () => { camOk = true; cam.classList.add('ready'); live.classList.add('on'); live.lastElementChild.textContent = 'Live'; };
-    cam.onerror = () => { camOk = false; cam.classList.remove('ready'); live.classList.remove('on'); live.lastElementChild.textContent = 'Cameră offline'; };
-    const refreshCam = () => {
-      // Camera live este vizibilă doar după deblocarea cu cartelă (nu în modul dashboard).
-      if (!can('camera')) {
-        camOk = false;
-        cam.removeAttribute('src');
-        cam.classList.remove('ready');
-        live.classList.remove('on');
-        live.lastElementChild.textContent = 'Cameră blocată';
-        return;
-      }
-      cam.src = `/api/vision/frame?t=${Date.now()}`;
+    // Imaginea din card vine direct de la camera Pi-ului, în flux continuu. Camera e vizibilă doar
+    // după deblocare (nu în modul dashboard); atunci rămâne ilustrația camerei.
+    let camState = '';
+    const setCamState = (st) => {
+      if (st === camState) return;
+      camState = st;
+      const on = st === 'live';
+      cam.classList.toggle('ready', on);
+      live.classList.toggle('on', on);
+      live.lastElementChild.textContent = on ? 'Live' : st === 'blocked' ? 'Cameră blocată' : 'Cameră offline';
+      if (st === 'blocked') cam.removeAttribute('src');
     };
-    refreshCam();
-    let camTick = 0;
-    // Cât timp camera răspunde: cadru nou la 3s; altfel reîncercăm rar (la 15s).
-    timers.push(setInterval(() => { if (camOk || ++camTick % 5 === 0) refreshCam(); }, 3000));
+    // Fluxul stă pe loc cât cardul nu se vede (al doilea ecran, derulat pe telefon) sau cât e
+    // deschisă fereastra mare, care are propriul flux.
+    let camInView = true;
+    const camSeen = 'IntersectionObserver' in window
+      ? new IntersectionObserver((entries) => { camInView = entries[entries.length - 1].isIntersecting; }, { threshold: 0.05 })
+      : null;
+    camSeen?.observe($('#d-hero', root));
+    const stopCam = startCamFeed(cam, {
+      // Cardul stă mereu pe ecran, deci nu cere camerei ritmul mare: pe panou arată cadrele de
+      // repaus (circa 5 pe secundă), pe telefon 2 pe secundă (circa 100 MB pe oră pe date mobile).
+      // Fereastra mare merge la ritmul complet al camerei.
+      boost: false,
+      minGapMs: () => (isDevice() ? 500 : 160),
+      active: () => camInView && !document.getElementById('d-cam-pop'),
+      onState: setCamState,
+    });
     $('#d-go', root).onclick = () => navigate('#/casa');
     $('#d-hero', root).addEventListener('click', (e) => {
-      if (!e.target.closest('button') && !can('user')) openUnlock('user', 'Camera live este vizibilă după deblocarea panoului.');
+      if (e.target.closest('button')) return;
+      // Pe telefon, atingerea care închide fereastra (în afara ei) ajunge apoi ca „click” pe card: nu o redeschide.
+      if (performance.now() - camPopClosedAt < 700) return;
+      if (!can('camera')) { openUnlock('user', 'Camera live este vizibilă după deblocarea panoului.'); return; }
+      openCamPopup($('#d-room', root).textContent || 'Camera de zi', navigate);
     });
 
     // -------------------------------------------------------------- istoric
@@ -495,9 +555,8 @@ export default {
     return {
       update(s) {
         state = s;
-        const nowUser = can('user');
-        if (lastCanUser !== null && nowUser !== lastCanUser) refreshCam();
-        lastCanUser = nowUser;
+        // Panou blocat / casă armată / sesiune de copil: imaginea camerei dispare pe loc, chiar dacă fluxul e în pauză.
+        if (!can('camera')) setCamState('blocked');
         $('#d-room', root).textContent = s.home?.room_name || 'Camera de zi';
         renderClock();
         renderMeters(s);
@@ -509,7 +568,7 @@ export default {
         renderVacuum(s);
         if (!history.length) renderBars();
       },
-      destroy() { timers.forEach(clearInterval); },
+      destroy() { timers.forEach(clearInterval); stopCam(); camSeen?.disconnect(); },
     };
   },
 };
