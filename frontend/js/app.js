@@ -38,6 +38,9 @@ const NAV_PARENT = { cartele: 'setari' };
 const REMOTE = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const MOBILE = REMOTE || window.innerWidth <= 700;
 document.body.classList.toggle('mobile', MOBILE);
+// Pe telefon pagina se derulează normal (panoul din casă rămâne fix, fără derulare).
+document.documentElement.classList.toggle('mobile', MOBILE);
+if (MOBILE) initScrollbar();
 
 const stage = $('#stage');
 const pageEl = $('#page');
@@ -354,3 +357,55 @@ route();
 
 // Ceasul și valorile relative se reîmprospătează chiar dacă nu vin mesaje noi.
 setInterval(() => { if (live.state) current?.update?.(live.state); }, 30000);
+
+// ------------------------------------------------- Bară de derulare (telefon)
+// Bara nativă a telefoanelor apare doar o clipă în timpul derulării; aceasta rămâne vizibilă
+// cât timp pagina e mai lungă decât ecranul și poate fi trasă cu degetul.
+function initScrollbar() {
+  const bar = document.createElement('div');
+  bar.id = 'm-scrollbar';
+  bar.setAttribute('aria-hidden', 'true');
+  bar.innerHTML = '<i></i>';
+  document.body.appendChild(bar);
+  const thumb = bar.firstElementChild;
+  const doc = document.scrollingElement || document.documentElement;
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    const view = window.innerHeight;
+    const total = doc.scrollHeight;
+    const track = bar.clientHeight;
+    const scrollable = total - view > 4;
+    bar.classList.toggle('hidden', !scrollable);
+    if (!scrollable || !track) return;
+    const h = Math.max(36, (track * view) / total);
+    const maxTop = track - h;
+    const top = maxTop * Math.min(1, doc.scrollTop / (total - view));
+    thumb.style.height = `${h}px`;
+    thumb.style.transform = `translateY(${top}px)`;
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
+  window.addEventListener('scroll', schedule, { passive: true });
+  window.addEventListener('resize', schedule);
+  new ResizeObserver(schedule).observe(document.body);
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+
+  // Tragere cu degetul: poziția pe bară -> poziția în pagină
+  const scrollTo = (clientY) => {
+    const r = bar.getBoundingClientRect();
+    const h = thumb.offsetHeight;
+    const ratio = Math.min(1, Math.max(0, (clientY - r.top - h / 2) / Math.max(1, r.height - h)));
+    window.scrollTo(0, ratio * (doc.scrollHeight - window.innerHeight));
+  };
+  bar.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    bar.classList.add('drag');
+    bar.setPointerCapture(e.pointerId);
+    scrollTo(e.clientY);
+  });
+  bar.addEventListener('pointermove', (e) => { if (bar.classList.contains('drag')) scrollTo(e.clientY); });
+  const end = () => bar.classList.remove('drag');
+  bar.addEventListener('pointerup', end);
+  bar.addEventListener('pointercancel', end);
+  schedule();
+}

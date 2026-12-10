@@ -1156,7 +1156,30 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 
 /* ============================================================ Telefon (PWA) */
 .mtop { display: none; }
+html.mobile, html.mobile body { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: auto; }
 body.mobile { background: var(--frame); }
+/* Bară de derulare vizibilă pe telefon (între bara de sus și meniul de jos) */
+#m-scrollbar {
+  position: fixed; right: 2px; z-index: 40; width: 14px;
+  top: calc(62px + env(safe-area-inset-top)); bottom: calc(76px + env(safe-area-inset-bottom));
+  touch-action: none;
+}
+#m-scrollbar.hidden { display: none; }
+/* Pe telefon cadranul termostatului nu blochează derularea paginii (rotire orizontală sau cu −/+) */
+body.mobile .dial-wrap { touch-action: pan-y; }
+/* Rânduri de filtre prea late pentru telefon: trec pe două rânduri (filtrele se derulează orizontal) */
+body.mobile .card-head { flex-wrap: wrap; row-gap: 6px; }
+body.mobile .card-head .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+/* Cu o bandă jos (configurare, medicamente) ultimul rând nu trebuie să rămână sub ea */
+body.mobile .stage:has(#banner-slot > *) { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+body.mobile:has(#banner-slot > *) #m-scrollbar { bottom: calc(140px + env(safe-area-inset-bottom)); }
+#m-scrollbar::before { content: ""; position: absolute; top: 0; bottom: 0; right: 4px; width: 4px; border-radius: 2px; background: rgba(var(--tint), .12); }
+#m-scrollbar i {
+  position: absolute; right: 2px; top: 0; width: 8px; min-height: 36px; border-radius: 4px;
+  background: rgba(var(--tint), .45); box-shadow: 0 0 0 1px rgba(var(--tint), .12);
+  transition: background .15s, width .15s;
+}
+#m-scrollbar.drag i { width: 10px; right: 1px; background: rgba(var(--tint), .7); }
 body.mobile #viewport { position: static; display: block; }
 body.mobile .stage {
   width: 100%; height: auto; min-height: 100dvh;
