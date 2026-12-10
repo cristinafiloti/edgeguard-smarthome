@@ -13,13 +13,24 @@ const STATE_INFO = {
   suspect: { title: 'Mișcare neconfirmată', tone: 'warn', text: 'O singură sursă a văzut mișcare. Se așteaptă confirmarea celei de-a doua.' },
   entry_delay: { title: 'Cineva a intrat', tone: 'warn', text: 'Introdu codul înainte de sfârșitul numărătorii, altfel pornește alerta.' },
   owner_alert: { title: 'ALERTĂ', tone: 'crit', text: 'Mișcare confirmată în casa armată. Fără răspuns, alerta pleacă singură la pază.' },
-  escalated: { title: 'Trimis la pază', tone: 'crit', text: 'Alerta a fost trimisă mai departe.' },
+  escalated: { title: 'Escaladat', tone: 'crit', text: 'Timpul de răspuns a expirat sau alerta a fost trimisă la cerere.' },
 };
 const SOURCE_LABELS = { pir: 'senzor de mișcare', vision: 'cameră', card: 'card' };
 const REASON_LABELS = {
   no_response: 'nimeni nu a răspuns la timp',
   owner_request: 'la cerere',
   tamper_node_offline: 'senzorii au tăcut cu sistemul armat (posibil sabotaj)',
+};
+// Ce s-a întâmplat de fapt cu alerta către dispecerat — nu spunem „trimis” până nu confirmă dispeceratul
+const DISPATCH_INFO = {
+  acked: ['ok', 'Dispeceratul a confirmat primirea alertei'],
+  pending: ['warn', 'Se trimite la dispecerat… încă neconfirmat'],
+  not_configured: ['warn', 'Nu este configurat niciun dispecerat: alerta a ajuns doar pe telefon'],
+};
+const LINK_INFO = {
+  ok: 'Legătura cu dispeceratul: activă',
+  down: 'Legătura cu dispeceratul: ÎNTRERUPTĂ — alertele nu ajung la pază',
+  unknown: 'Legătura cu dispeceratul: se verifică…',
 };
 const HAS_INCIDENT = ['suspect', 'entry_delay', 'owner_alert', 'escalated'];
 const COUNTDOWN_LABEL = { exit_delay: 'până la armare', suspect: 'pentru confirmare', entry_delay: 'pentru cod', owner_alert: 'până pleacă la pază' };
@@ -195,9 +206,11 @@ export default {
         </div>
         ${inc ? `<div class="notice ${sec.state === 'suspect' ? '' : 'warn'}">${icon('motion')}<div>
           ${sources ? `Văzut de: <b>${esc(sources)}</b>` : 'Incident deschis'}${inc.started_at ? ` · ${esc(fmtTime(inc.started_at))}` : ''}
-          ${inc.reason ? `<br>Trimis la pază: ${esc(REASON_LABELS[inc.reason] || inc.reason)}` : ''}</div></div>` : ''}
+          ${inc.reason ? `<br>Motiv: ${esc(REASON_LABELS[inc.reason] || inc.reason)}` : ''}</div></div>` : ''}
+        ${inc?.dispatch && DISPATCH_INFO[inc.dispatch.status] ? `<div class="notice ${DISPATCH_INFO[inc.dispatch.status][0] === 'ok' ? '' : 'warn'}">${icon('send')}<div><b>${esc(DISPATCH_INFO[inc.dispatch.status][1])}</b>${inc.dispatch.at ? ` · ${esc(fmtTime(inc.dispatch.at))}` : ''}${inc.dispatch.status === 'pending' && sec.monitoring?.link === 'down' ? '<br>Dispeceratul nu răspunde; se reîncearcă.' : ''}</div></div>` : ''}
         ${sec.armed_by && sec.armed ? `<div class="tiny muted">Armat de ${esc(sec.armed_by)}${sec.armed_at ? ` la ${esc(fmtTime(sec.armed_at))}` : ''}</div>` : ''}
         <div class="sec-actions">${buttons(sec.state)}</div>
+        ${LINK_INFO[sec.monitoring?.link] ? `<div class="tiny ${sec.monitoring.link === 'down' ? 'sec-bad' : 'muted'}">${esc(LINK_INFO[sec.monitoring.link])}${sec.monitoring.encrypted ? ' · criptată' : ''}</div>` : ''}
         ${hints.map((h) => `<div class="tiny muted">${esc(h)}</div>`).join('')}`;
       tick();
     }
@@ -232,7 +245,7 @@ export default {
         } else if (a === 'escalate') {
           if (!can('user')) { toast('Trimiterea la pază cere un utilizator autentificat (card sau PIN).', 'info'); return; }
           if (await confirmModal('Trimiți alerta la pază?', 'Firma de pază va fi anunțată imediat, fără să mai aștepte expirarea timpului.', 'Trimite la pază', true)) {
-            await guard(api.post('/api/security/escalate'), 'Alertă trimisă la pază');
+            await guard(api.post('/api/security/escalate'), 'Escaladare pornită');
           }
         }
       } finally { busy = false; }
@@ -275,7 +288,7 @@ export default {
         if (!next) return;
         sec = next;
         deadline = next.seconds_remaining === null || next.seconds_remaining === undefined ? null : Date.now() + next.seconds_remaining * 1000;
-        const key = JSON.stringify([next.state, next.incident, next.card_presented, next.camera_ok, next.armed_by, next.cooldown_remaining_sec > 0, s?.access?.level]);
+        const key = JSON.stringify([next.state, next.incident, next.card_presented, next.camera_ok, next.armed_by, next.cooldown_remaining_sec > 0, s?.access?.level, next.monitoring?.link]);
         if (key !== renderedKey) { renderedKey = key; renderState(); } else tick();
 
         const nextClip = next.incident?.clip || null;

@@ -34,6 +34,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
+from edgeguard import dc09
 from edgeguard.config import logger, utc_now_iso
 
 if TYPE_CHECKING:
@@ -190,6 +191,7 @@ class SecurityController:
             "duress_code_set": self.duress_record is not None,
             "incident": dict(self.incident) if self.incident else None,
             "settings": dict(self.settings),
+            "monitoring": self.hub.monitoring.status(),
         }
 
     # ------------------------------------------------------------ persistență
@@ -298,6 +300,7 @@ class SecurityController:
             # Nimic vizibil pe panou: doar fișierul de stare și jurnalul serviciului. Canalul către
             # pază (dispecerat) citește `silent_alarm` și trimite codul de eveniment „constrângere".
             self.silent_alarm = {"at": utc_now_iso(), "action": action, "by": by}
+            await self.hub.monitoring.report(1, dc09.CID_DURESS, silent=True)
             logger.warning("Securitate: cod sub constrângere folosit (%s).", action)
         elif self.silent_alarm is not None:
             # Primul cod normal de după: acum se poate scrie în jurnalul vizibil ce s-a întâmplat
@@ -385,6 +388,22 @@ class SecurityController:
         }
         await self._commit()
 
+    async def on_dispatch_ack(self, item: dict[str, Any]) -> None:
+        """Dispeceratul a confirmat primirea unui eveniment. Alarma silențioasă nu lasă nicio urmă vizibilă."""
+        if item.get("silent") or item.get("qualifier") != 1:
+            return
+        if item.get("code") not in (dc09.CID_BURGLARY, dc09.CID_TAMPER):
+            return
+        if self.incident is not None and self.incident.get("id") == item.get("incident_id"):
+            self.incident["dispatch"] = {"status": "acked", "code": item["code"], "at": utc_now_iso()}
+        await self._event(
+            "security_dispatch_ack",
+            "info",
+            "Dispeceratul a confirmat primirea alertei.",
+            {"incident_id": item.get("incident_id"), "code": item.get("code"), "attempts": item.get("attempts")},
+        )
+        await self._commit()
+
     async def _start_entry_delay(self, now_mono: float) -> None:
         delay = self.effective("entry_delay_sec")
         if delay <= 0:
@@ -459,6 +478,7 @@ class SecurityController:
             self.state = "armed"
             self._deadline_mono = None
             await self._event("security_armed", "info", f"Sistem armat de {by}.")
+            await self.hub.monitoring.report(3, dc09.CID_OPEN_CLOSE)
         await self._commit()
         return self.snapshot(now)
 
@@ -467,6 +487,10 @@ class SecurityController:
         if self.state == "disarmed":
             return self.snapshot(now)
         previous = self.state
+        if previous == "escalated" and (self.incident or {}).get("dispatch", {}).get("status") in ("pending", "acked"):
+            await self.hub.monitoring.report(1, dc09.CID_CANCEL)
+        if previous != "exit_delay":
+            await self.hub.monitoring.report(1, dc09.CID_OPEN_CLOSE)
         self.state = "disarmed"
         self.incident = None
         self.armed_at = None
@@ -566,6 +590,9 @@ class SecurityController:
             raise SecurityError("Nu există niciun incident de închis.")
         was_escalated = self.state == "escalated"
         incident_id = self.incident["id"] if self.incident else None
+        if was_escalated and (self.incident or {}).get("dispatch", {}).get("status") in ("pending", "acked"):
+            # Dispeceratul află că alarma a fost anulată cu cod de proprietar
+            await self.hub.monitoring.report(1, dc09.CID_CANCEL, incident_id=incident_id)
         self.state = "armed"
         self.incident = None
         self._deadline_mono = None
@@ -587,7 +614,7 @@ class SecurityController:
     async def escalate(
         self, reason: str, by: str = "sistem", now_mono: float | None = None
     ) -> dict[str, Any]:
-        """Trimite alerta mai departe, la pază. Canalul propriu-zis (dispecerat) se leagă aici."""
+        """Trimite alerta mai departe, la dispeceratul firmei de pază (dacă este configurat)."""
         now = time.monotonic() if now_mono is None else now_mono
         if not self.is_monitoring:
             raise SecurityError("Sistemul nu este armat.")
@@ -600,6 +627,10 @@ class SecurityController:
         self.incident["escalated_at"] = utc_now_iso()
         self.state = "escalated"
         self._deadline_mono = None
+        code = dc09.CID_TAMPER if reason == "tamper_node_offline" else dc09.CID_BURGLARY
+        queued = await self.hub.monitoring.report(1, code, zone=1, incident_id=self.incident["id"])
+        # „pending" până la confirmarea (ACK) dispeceratului; fără dispecerat nu pretindem că a plecat ceva
+        self.incident["dispatch"] = {"status": "pending" if queued else "not_configured", "code": code}
         labels = {
             "no_response": "proprietarul nu a răspuns la timp",
             "owner_request": f"cerută de {by}",
@@ -608,7 +639,12 @@ class SecurityController:
         await self.hub.trigger_alert(
             rule=RULE_ESCALATED,
             severity="critical",
-            message=f"Alertă trimisă la pază: {labels.get(reason, reason)}.",
+            message=(
+                f"Alertă trimisă la pază: {labels.get(reason, reason)}."
+                if queued
+                else f"Escaladare ({labels.get(reason, reason)}), dar nu este configurat niciun dispecerat:"
+                " alerta rămâne doar pe telefon."
+            ),
             latch_relay=False,
             now_mono=now,
             request_snapshot=True,
@@ -641,6 +677,7 @@ class SecurityController:
             self.state = "armed"
             self._deadline_mono = None
             await self._event("security_armed", "info", f"Sistem armat de {self.armed_by or 'panou'}.")
+            await self.hub.monitoring.report(3, dc09.CID_OPEN_CLOSE)
             await self._commit()
         elif self.state == "suspect":
             sources = ", ".join(self.incident["sources"]) if self.incident else "?"

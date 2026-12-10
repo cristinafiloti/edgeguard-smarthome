@@ -39,6 +39,7 @@ from edgeguard.config import (
 )
 from edgeguard.models import TelemetryIn, TelemetryOut, VisionIn, VisionOut
 from edgeguard.push import PushService
+from edgeguard.monitoring import MonitoringLink
 from edgeguard.security import SecurityController
 from edgeguard.store import SQLiteStore
 from edgeguard import workers as _workers
@@ -75,6 +76,8 @@ class EdgeGuardHub:
         self.security = SecurityController(self)
         # Notificări Web Push pe telefoanele asociate (canalul cozii alert_outbox); cheile se încarcă la pornire
         self.push = PushService(self)
+        # Legătura cu dispeceratul firmei de pază (SIA DC-09); oprită dacă nu e configurată
+        self.monitoring = MonitoringLink(self)
 
         # Încarcă starea runtime persistată peste valorile implicite din profiles.json (fără a modifica profiles.json)
         self._load_runtime_state()

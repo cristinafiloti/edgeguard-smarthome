@@ -116,6 +116,7 @@ async def lifespan(_app: FastAPI):
     await home.load()
     await hub.security.load()
     await hub.push.load()
+    await hub.monitoring.load()
     tasks = [
         asyncio.create_task(home.control_loop(stop_bg_event)),
         asyncio.create_task(home.weather_loop(stop_bg_event)),
@@ -123,6 +124,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(hub.monitor_watchdog_and_inactivity_loop(stop_bg_event)),
         asyncio.create_task(hub.active_net_probe_loop(stop_bg_event)),
         asyncio.create_task(hub.alert_outbox_worker_loop(stop_bg_event)),
+        asyncio.create_task(hub.monitoring.loop(stop_bg_event)),
     ]
     logger.info(
         "EdgeGuard Hub pornit (profile=%s, storage_mode=%s, db=%s).",

@@ -116,7 +116,7 @@ export const RULE_LABELS = {
   manual_snapshot: 'Snapshot',
   acknowledge: 'Confirmare',
   security_intrusion: 'Mișcare în casa armată',
-  security_escalated: 'Trimis la pază',
+  security_escalated: 'Escaladare',
   security_arming: 'Armare',
   security_armed: 'Armat',
   security_disarmed: 'Dezarmat',
@@ -129,6 +129,9 @@ export const RULE_LABELS = {
   security_settings: 'Setări securitate',
   push_subscribed: 'Notificări telefon',
   telemetry_rejected: 'Date respinse',
+  security_dispatch_ack: 'Confirmare dispecerat',
+  monitoring_link_down: 'Dispecerat indisponibil',
+  monitoring_link_restored: 'Dispecerat reconectat',
 };
 export const ruleLabel = (r) => RULE_LABELS[r] || String(r || '').replace(/_/g, ' ');
 

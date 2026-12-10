@@ -1316,3 +1316,4 @@ body.mobile .sec-grid { grid-template-columns: 1fr; }
 #sec-clip { display: flex; flex-direction: column; gap: 10px; }
 #sec-clip.hidden { display: none; }
 #sec-clip .cam-box { aspect-ratio: 16 / 9; flex: none; }
+.sec-bad { color: var(--red); font-weight: 600; }
