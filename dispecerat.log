@@ -1,0 +1,28 @@
+Dispecerat simulat pe 127.0.0.1:5090 (criptat). Ctrl+C pentru oprire.
+[20:25:59] #1234 >>> dezarmare <<< cod 1401, partiția 01, zona 000 (seq 0008, criptat) -> ACK
+[20:25:59] #1234 >>> armare <<< cod 3401, partiția 01, zona 000 (seq 0009, criptat) -> ACK
+[20:25:59] #1234 >>> ALARMĂ EFRACȚIE <<< cod 1130, partiția 01, zona 001 (seq 0010, criptat) -> ACK
+[20:26:36] #1234 >>> alarmă anulată de utilizator <<< cod 1406, partiția 01, zona 000 (seq 0011, criptat) -> ACK
+[20:26:53] #1234 >>> dezarmare <<< cod 1401, partiția 01, zona 000 (seq 0012, criptat) -> ACK
+[20:27:05] #1234 >>> armare <<< cod 3401, partiția 01, zona 000 (seq 0013, criptat) -> ACK
+[20:27:13] #1234 >>> ALARMĂ EFRACȚIE <<< cod 1130, partiția 01, zona 001 (seq 0014, criptat) -> ACK
+[20:27:53] #1234 >>> alarmă anulată de utilizator <<< cod 1406, partiția 01, zona 000 (seq 0015, criptat) -> ACK
+[20:29:23] #1234 supraveghere (seq 0016, criptat) -> ACK
+[20:30:53] #1234 supraveghere (seq 0017, criptat) -> ACK
+[20:32:21] #1234 >>> ALARMĂ EFRACȚIE <<< cod 1130, partiția 01, zona 001 (seq 0018, criptat) -> ACK
+[20:32:47] #1234 >>> alarmă anulată de utilizator <<< cod 1406, partiția 01, zona 000 (seq 0019, criptat) -> ACK
+[20:34:17] #1234 supraveghere (seq 0020, criptat) -> ACK
+[20:34:22] #1234 >>> ALARMĂ EFRACȚIE <<< cod 1130, partiția 01, zona 001 (seq 0021, criptat) -> ACK
+[20:34:47] #1234 >>> alarmă anulată de utilizator <<< cod 1406, partiția 01, zona 000 (seq 0022, criptat) -> ACK
+[20:34:47] #1234 >>> dezarmare <<< cod 1401, partiția 01, zona 000 (seq 0023, criptat) -> ACK
+[20:36:17] #1234 supraveghere (seq 0024, criptat) -> ACK
+[20:37:39] #1234 >>> armare <<< cod 3401, partiția 01, zona 000 (seq 0025, criptat) -> ACK
+[20:37:45] #1234 >>> ALARMĂ EFRACȚIE <<< cod 1130, partiția 01, zona 001 (seq 0026, criptat) -> ACK
+[20:37:58] #1234 >>> alarmă anulată de utilizator <<< cod 1406, partiția 01, zona 000 (seq 0027, criptat) -> ACK
+[20:39:28] #1234 supraveghere (seq 0028, criptat) -> ACK
+[20:40:58] #1234 supraveghere (seq 0029, criptat) -> ACK
+[20:42:28] #1234 supraveghere (seq 0030, criptat) -> ACK
+[20:43:58] #1234 supraveghere (seq 0031, criptat) -> ACK
+[20:45:28] #1234 supraveghere (seq 0032, criptat) -> ACK
+[20:46:59] #1234 supraveghere (seq 0033, criptat) -> ACK
+[20:48:29] #1234 supraveghere (seq 0034, criptat) -> ACK
