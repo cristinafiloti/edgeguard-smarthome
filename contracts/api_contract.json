@@ -113,6 +113,17 @@
             "type": "string",
             "format": "date-time",
             "description": "Timestamp ISO-8601 UTC al cadrului evaluat."
+          },
+          "gesture": {
+            "type": ["string", "null"],
+            "enum": ["sos_palm", null],
+            "description": "Opțional. Gest de urgență recunoscut de cameră: palmă deschisă ridicată, ținută ~2 s. Pornește alarma SOS."
+          },
+          "gesture_confidence": {
+            "type": ["number", "null"],
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "description": "Opțional. Încrederea detectorului de gest (0.0 - 1.0)."
           }
         }
       },

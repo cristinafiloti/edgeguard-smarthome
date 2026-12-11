@@ -49,6 +49,9 @@ OutboxSender = Callable[
     Awaitable[tuple[Literal["sent", "pending", "failed"], str | None]],
 ]
 
+# Gestul de urgență la cameră: cât timp nu se repetă alarma SOS pentru aceeași mână ridicată.
+GESTURE_SOS_COOLDOWN_SEC = 60.0
+
 
 class EdgeGuardHub:
     def __init__(self, store: SQLiteStore) -> None:
@@ -114,6 +117,7 @@ class EdgeGuardHub:
         self.relay_updated_at: str = utc_now_iso()
         self.pending_relay_cmd: str | None = None
         self.last_unknown_rfid: str | None = None
+        self._gesture_sos_last_mono: float | None = None
 
         # Timere monotonice (exclusiv time.monotonic())
         now_mono = time.monotonic()
@@ -816,6 +820,31 @@ class EdgeGuardHub:
             relay_cmd=relay_cmd,
         )
 
+    async def _handle_sos_gesture(self, payload: VisionIn, now_mono: float) -> bool:
+        """Cineva a ținut palma ridicată spre cameră: aceeași alarmă SOS ca butonul din aplicație
+        (alarmă critică pe panou + notificare pe telefoanele abonate). Întoarce True dacă a pornit."""
+        last = self._gesture_sos_last_mono
+        if last is not None and 0 <= (now_mono - last) < GESTURE_SOS_COOLDOWN_SEC:
+            return False  # aceeași urgență, mâna încă ridicată: nu se repetă alarma
+        await self.trigger_alert(
+            rule="sos",
+            severity="critical",
+            message="SOS: cineva a ridicat palma spre cameră și cere ajutor!",
+            latch_relay=False,
+            now_mono=now_mono,
+            details={
+                "by": "gest la cameră",
+                "source": "gesture",
+                "gesture": payload.gesture,
+                "confidence": payload.gesture_confidence,
+                "roi_id": payload.roi_id,
+            },
+        )
+        # Răgazul pornește abia după ce alarma chiar a fost înregistrată: dacă scrierea eșuează,
+        # camera reîncearcă și reîncercarea nu trebuie să fie înghițită de răgaz.
+        self._gesture_sos_last_mono = now_mono
+        return True
+
     async def process_vision(self, payload: VisionIn) -> VisionOut:
         now_mono = time.monotonic()
         received_at = utc_now_iso()
@@ -833,6 +862,9 @@ class EdgeGuardHub:
             "reset_on_vision", True
         ):
             self.last_activity_mono = now_mono
+
+        if payload.gesture == "sos_palm":
+            await self._handle_sos_gesture(payload, now_mono)
 
         self.security.note_vision_report(now_mono)
         if payload.motion_in_roi or payload.person_present:
@@ -909,6 +941,9 @@ class EdgeGuardHub:
         self.active_rules.clear()
         self.alarm_acknowledged = True
         self.gas_in_alarm_hysteresis = False
+        # Răgazul gestului SOS doar împiedică repetarea aceleiași alarme cât mâna e încă ridicată;
+        # după confirmare, un gest nou înseamnă o cerere nouă de ajutor.
+        self._gesture_sos_last_mono = None
 
         if self.relay_active:
             self.relay_active = False

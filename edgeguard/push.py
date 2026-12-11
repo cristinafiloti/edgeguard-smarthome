@@ -303,8 +303,14 @@ def alert_payload(message: str, row_id: int | None = None) -> dict[str, Any]:
         if ": " in text:
             rule, text = text.split(": ", 1)
     security = rule.startswith("security_")
+    if security:
+        title = "Alarmă acasă"
+    elif rule == "sos":
+        title = "SOS — cineva cere ajutor"
+    else:
+        title = "EdgeGuard — alertă"
     return {
-        "title": "Alarmă acasă" if security else "EdgeGuard — alertă",
+        "title": title,
         "body": text[:240],
         "tag": rule or "edgeguard",
         "url": "/app/#/securitate" if security else "/app/#/alerte",

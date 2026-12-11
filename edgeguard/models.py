@@ -40,6 +40,9 @@ class VisionIn(BaseModel):
     roi_id: str = Field(..., min_length=1, max_length=64)
     confidence: float = Field(..., ge=0.0, le=1.0)
     timestamp: str = Field(..., min_length=10, max_length=64)
+    # Gest de urgență recunoscut de cameră (palmă deschisă ridicată, ținută ~2 s); lipsește în rest.
+    gesture: Literal["sos_palm"] | None = None
+    gesture_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class VisionOut(BaseModel):

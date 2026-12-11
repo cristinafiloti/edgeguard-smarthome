@@ -88,6 +88,15 @@ if [[ -d "${REPO_ROOT}/edgeguard" ]]; then
   chown -R "${LINUX_USER}:${LINUX_USER}" "${INSTALL_DIR}/edgeguard"
 fi
 
+# Modelele pentru gestul de urgență la cameră (palmă ridicată → SOS); fără ele gestul rămâne oprit.
+if [[ -d "${REPO_ROOT}/models" ]]; then
+  install -d -o "${LINUX_USER}" -g "${LINUX_USER}" -m 755 "${INSTALL_DIR}/models"
+  cp -a "${REPO_ROOT}/models/." "${INSTALL_DIR}/models/"
+  chown -R "${LINUX_USER}:${LINUX_USER}" "${INSTALL_DIR}/models"
+else
+  echo "Atentie: ${REPO_ROOT}/models lipseste; gestul de urgenta la camera va fi oprit." >&2
+fi
+
 for exec_file in serial_bridge.py verify_demo.sh sim_node.py; do
   if [[ -f "${REPO_ROOT}/${exec_file}" ]]; then
     install -o "${LINUX_USER}" -g "${LINUX_USER}" -m 755 "${REPO_ROOT}/${exec_file}" "${INSTALL_DIR}/${exec_file}"

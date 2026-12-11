@@ -53,6 +53,11 @@ except ImportError:  # fără pachetul hub-ului: rapoarte nesemnate și clipuri 
     clip_key = encrypt_clip = None  # type: ignore[assignment]
 
 try:
+    from edgeguard.gesture import GESTURE_NAME, GestureWatcher, gesture_enabled
+except ImportError:  # fără pachetul hub-ului: camera merge, dar fără gestul de urgență
+    GestureWatcher = None  # type: ignore[assignment,misc]
+
+try:
     from picamera2 import Picamera2
 except ImportError:
     Picamera2 = None  # type: ignore[assignment]
@@ -140,6 +145,12 @@ SSD_CLIP_DIR = SSD_MOUNT_POINT / "clips"
 FALLBACK_CLIP_DIR = Path(os.environ.get("EDGE_FALLBACK_CLIP_DIR", "/var/lib/edge_guard/clips"))
 JPEG_QUALITY = 85
 MAX_HTTP_BODY_BYTES = 8192
+# Gestul de urgență se caută doar cât e cineva prin fața camerei (mișcare în ultimele secunde).
+GESTURE_ACTIVE_SEC = 10.0
+# Un gest netrimis (hub oprit o clipă) se mai încearcă atât; după aceea nu mai e de actualitate.
+GESTURE_MAX_DELAY_SEC = 30.0
+# Starea recunoașterii gestului, pentru /health: „disabled”, „unavailable”, „starting”, „running”, „off: …”
+GESTURE_STATE: dict[str, Any] = {"watcher": None, "state": "disabled"}
 
 
 def utc_now_iso() -> str:
@@ -288,6 +299,11 @@ class FrameBuffer:
                 return None, seq
             self._jpeg, self._jpeg_seq = encoded.tobytes(), seq
             return self._jpeg, seq
+
+    def latest(self) -> np.ndarray | None:
+        """Ultimul cadru, fără copie: doar pentru citire (cadrul publicat nu se mai modifică)."""
+        with self._lock:
+            return self._frame
 
     def get_copy(self) -> tuple[np.ndarray | None, str | None]:
         with self._lock:
@@ -517,14 +533,41 @@ class VisionPoster:
         self.api_key = api_key
         self.stop_event = stop_event
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+        self._gesture_lock = threading.Lock()
+        self._pending_gesture: dict[str, Any] | None = None
+        self._last_payload: dict[str, Any] | None = None
         self._signer = TelemetrySigner(url, api_key, "vision") if TelemetrySigner is not None and api_key else None
         self._thread = threading.Thread(target=self._worker, name="vision-hub-poster", daemon=True)
 
     def start(self) -> None:
         self._thread.start()
 
+    def flag_gesture(self, name: str, confidence: float) -> None:
+        """Gest de urgență recunoscut: pleacă la hub cu primul raport, fără să poată fi înlocuit
+        de un raport mai nou, și se reîncearcă dacă trimiterea eșuează."""
+        with self._gesture_lock:
+            self._pending_gesture = {
+                "name": name,
+                "confidence": max(0.0, min(1.0, float(confidence))),
+                "at": time.monotonic(),
+            }
+
+    def _take_gesture(self) -> dict[str, Any] | None:
+        with self._gesture_lock:
+            gesture, self._pending_gesture = self._pending_gesture, None
+        if gesture is not None and (time.monotonic() - gesture["at"]) > GESTURE_MAX_DELAY_SEC:
+            logger.warning("Gestul de urgență nu a putut fi trimis la hub la timp; renunț.")
+            return None
+        return gesture
+
+    def _restore_gesture(self, gesture: dict[str, Any]) -> None:
+        with self._gesture_lock:
+            if self._pending_gesture is None:
+                self._pending_gesture = gesture
+
     def submit_latest(self, payload: dict[str, Any]) -> None:
         """Înlocuiește payload-ul neexpediat cu cel mai nou pentru a evita backpressure."""
+        self._last_payload = payload
         try:
             self._queue.get_nowait()
         except queue.Empty:
@@ -536,10 +579,27 @@ class VisionPoster:
 
     def _worker(self) -> None:
         while not self.stop_event.is_set():
+            payload: dict[str, Any] | None
             try:
                 payload = self._queue.get(timeout=0.5)
             except queue.Empty:
-                continue
+                payload = None
+            gesture = self._take_gesture()
+            if payload is None:
+                if gesture is None:
+                    continue
+                # Niciun raport în așteptare: gestul pleacă pe ultima stare cunoscută a camerei.
+                payload = dict(
+                    self._last_payload
+                    or {"person_present": False, "motion_in_roi": False, "roi_id": ROI_ID, "confidence": 0.0}
+                )
+                payload["timestamp"] = utc_now_iso()
+            if gesture is not None:
+                payload = {
+                    **payload,
+                    "gesture": gesture["name"],
+                    "gesture_confidence": gesture["confidence"],
+                }
 
             body = json.dumps(payload).encode("utf-8")
             headers = {
@@ -560,12 +620,21 @@ class VisionPoster:
             try:
                 with urllib.request.urlopen(req, timeout=HUB_POST_TIMEOUT_SEC) as resp:
                     _ = resp.read(256)
+                if gesture is not None:
+                    logger.warning("Gest de urgență trimis la hub (SOS).")
             except urllib.error.HTTPError as exc:
                 if exc.code == 401 and self._signer is not None:
                     self._signer.reset()  # hub repornit: următorul raport cere o sesiune nouă
                 logger.warning("POST %s -> HTTP %d", self.url, exc.code)
+                # 422 = hub mai vechi, care nu cunoaște câmpul de gest: reîncercarea nu ajută.
+                if gesture is not None and exc.code != 422:
+                    self._restore_gesture(gesture)
+                    self.stop_event.wait(0.5)
             except Exception as exc:
                 logger.warning("POST %s eșuat (timeout %.1fs): %s", self.url, HUB_POST_TIMEOUT_SEC, exc)
+                if gesture is not None:
+                    self._restore_gesture(gesture)
+                    self.stop_event.wait(0.5)
 
 
 # =============================================================================
@@ -587,6 +656,7 @@ class RoiMotionDetector:
         self._on_streak: int = 0
         self._off_streak: int = 0
         self.state_active: bool = False
+        self.raw_motion: bool = False  # mișcare în ultimul cadru analizat, înainte de debounce
 
     def process(self, frame: np.ndarray) -> tuple[bool, bool, float]:
         """Evaluează mișcarea în ROI; ``person_present`` este derivat doar din mișcare."""
@@ -611,6 +681,7 @@ class RoiMotionDetector:
         cv2.accumulateWeighted(blurred, self._bg_float, alpha)
 
         raw_hit = total_area >= MIN_CONTOUR_AREA
+        self.raw_motion = raw_hit
         if raw_hit:
             self._on_streak += 1
             self._off_streak = 0
@@ -667,6 +738,8 @@ def create_snapshot_handler(
                     health_payload["thermal_degraded"] = thermal_guard.degraded
                     health_payload["effective_fps"] = thermal_guard.effective_fps
                     health_payload["cpu_temp_c"] = thermal_guard.cpu_temp_c
+                watcher = GESTURE_STATE.get("watcher")
+                health_payload["gesture"] = watcher.status if watcher is not None else GESTURE_STATE["state"]
                 self._send_json(200, health_payload)
                 return
             if route == "/latest.jpg":
@@ -761,6 +834,25 @@ def main() -> int:
     poster = VisionPoster(HUB_VISION_URL, EDGE_API_KEY, stop_event)
     poster.start()
 
+    # Gest de urgență (palmă ridicată spre cameră): analizat în fir separat, doar cât e mișcare în cadru.
+    motion_seen_mono = [float("-inf")]
+    gesture_watcher: Any = None
+    if GestureWatcher is None:
+        GESTURE_STATE["state"] = "unavailable"
+        logger.warning("Recunoașterea gestului de urgență lipsește (edgeguard/gesture.py nu a putut fi încărcat).")
+    elif not gesture_enabled():
+        logger.info("Recunoașterea gestului de urgență este oprită din configurare (EDGE_GESTURE_SOS=0).")
+    else:
+        gesture_watcher = GestureWatcher(
+            get_frame=frame_buffer.latest,
+            on_gesture=lambda confidence: poster.flag_gesture(GESTURE_NAME, confidence),
+            stop_event=stop_event,
+            active=lambda: (time.monotonic() - motion_seen_mono[0]) < GESTURE_ACTIVE_SEC,
+            logger=logger,
+        )
+        GESTURE_STATE["watcher"] = gesture_watcher
+        gesture_watcher.start()
+
     # Pornește micro-serverul HTTP pe 127.0.0.1:8001 într-un thread dedicat
     http_server = ThreadingHTTPServer(
         (SNAPSHOT_BIND_HOST, SNAPSHOT_BIND_PORT),
@@ -836,6 +928,8 @@ def main() -> int:
             person_present, motion_in_roi, confidence = detector.process(frame)
             current_state = (person_present, motion_in_roi)
             now_mono = time.monotonic()
+            if motion_in_roi or detector.raw_motion:
+                motion_seen_mono[0] = now_mono
 
             state_changed = last_sent_state is None or current_state != last_sent_state
             keepalive_due = (now_mono - last_post_mono) >= KEEPALIVE_INTERVAL_SEC
@@ -860,6 +954,8 @@ def main() -> int:
 
     finally:
         stop_event.set()
+        if gesture_watcher is not None:
+            gesture_watcher.join(3.0)
         http_server.shutdown()
         http_server.server_close()
         recorder.flush()
